@@ -510,6 +510,7 @@ jobs:
           name: coverage-lcov
           path: lcov.info
           if-no-files-found: error
+          retention-days: 7
 
       # No-op until a maintainer adds the CODECOV_TOKEN repository secret;
       # the step is skipped whenever the token is absent (for example on
