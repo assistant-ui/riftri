@@ -65,7 +65,10 @@ After changing `docs.config.ts`, restart the dev server.
 
 The build keeps the adapter's Vercel function for public `/docs` pages, their
 Markdown mirrors, and `/api/docs` search. Static agent companions resolve before
-that runtime. All other routes retain the existing static handling.
+that runtime. The function also answers Farm's public app manifest at
+`/.well-known/farmjs.json`, which Farm.js Infra reads to find the site's tools;
+finalization fails if the built function stops serving it. All other routes
+retain the existing static handling.
 Every docs page also links the adapter's `/__farm_docs/browser.css`, a
 lowest-layer copy of the theme CSS the site bundle already compiles. Only the
 runtime serves it, so finalization publishes the runtime's response as a static

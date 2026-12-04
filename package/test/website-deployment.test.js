@@ -21,6 +21,7 @@ async function fixture() {
   for (const route of ["/docs", "/docs/installation"]) files.set(route, { body: '<html><meta name="generator" content="@farming-labs/farmjs"/><link rel="stylesheet" href="/__farm_docs/browser.css"><link rel="stylesheet" href="/assets/farm-client-h0123abcd.css"><div id="farm-docs-root">Docs</div></html>', type: "text/html" });
   for (const route of ["/__farm_docs/browser.css", "/assets/farm-client-h0123abcd.css"]) files.set(route, { body: "@layer theme{}", type: "text/css; charset=utf-8" });
   files.set("/api/docs", { body: JSON.stringify([{ content: "OverlayFS", url: "/docs/linux-overlayfs" }]), type: "application/json" });
+  files.set("/.well-known/farmjs.json", { body: JSON.stringify({ schemaVersion: 1, app: { farm: "0.1.87" } }), type: "application/json; charset=utf-8" });
   const { pages, agentDocUrl, renderAgentDoc } = await import("../scripts/stage-website-docs.mjs");
   for (const page of pages) files.set(agentDocUrl(page), {
     body: renderAgentDoc(page, await fs.readFile(path.join(root, page.source), "utf8")), type: "text/plain",
@@ -60,6 +61,8 @@ for (const [name, mutate, error] of [
   ["missing docs stylesheet", (f) => f.delete("/__farm_docs/browser.css"), /browser\.css.*404/],
   ["docs stylesheet served as another type", (f) => { f.get("/assets/farm-client-h0123abcd.css").type = "text/html"; }, /farm-client.*text\/css/],
   ["broken docs search", (f) => { f.get("/api/docs").body = "[]"; }, /search results/],
+  ["missing Farm manifest", (f) => f.delete("/.well-known/farmjs.json"), /farmjs\.json.*404/],
+  ["another document at the Farm manifest path", (f) => { f.get("/.well-known/farmjs.json").body = "{}"; }, /Farm's app manifest/],
   ["missing agent reference", (f) => f.delete("/docs/installation.md"), /installation\.md.*404/],
   ["abridged agent reference", (f) => { f.get("/docs/installation.md").body = "# Short version"; }, /full agent reference differs/],
   ["downloaded agent reference", (f) => { f.get("/docs/installation.md").disposition = "attachment"; }, /agent Markdown must open inline/],
