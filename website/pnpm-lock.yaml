@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@farm.js/cli@0.1.87>@farm.js/tunnel': 0.1.2
+  '@farm.js/cli@0.2.1>@farm.js/tunnel': 0.1.2
   '@vercel/og@<1.0.3': 1.0.3
   nanoid@>=5.0.0 <5.1.16: 5.1.16
   srvx: 1.0.4
@@ -18,20 +18,20 @@ importers:
   .:
     devDependencies:
       '@farm.js/cli':
-        specifier: 0.1.87
-        version: 0.1.87(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)
+        specifier: 0.2.1
+        version: 0.2.1(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)
       '@farm.js/core':
-        specifier: 0.1.87
-        version: 0.1.87(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)
+        specifier: 0.2.1
+        version: 0.2.1(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)
       '@farming-labs/docs':
-        specifier: 0.2.152
-        version: 0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)
+        specifier: 0.2.156
+        version: 0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)
       '@farming-labs/farmjs':
-        specifier: 0.2.152
-        version: 0.2.152(dab2ac3314d53bd0a310dd19e709df65)
+        specifier: 0.2.156
+        version: 0.2.156(2b790689c18030843d1884a4fe51d7e7)
       '@farming-labs/theme':
-        specifier: 0.2.152
-        version: 0.2.152(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mdx-js/mdx@3.1.1(supports-color@10.2.2))(@modelcontextprotocol/server@2.3.0)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/mdx@2.0.14)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
+        specifier: 0.2.156
+        version: 0.2.156(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mdx-js/mdx@3.1.1(supports-color@10.2.2))(@modelcontextprotocol/server@2.3.0)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/mdx@2.0.14)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
       '@fontsource-variable/geist':
         specifier: 5.3.0
         version: 5.3.0
@@ -335,13 +335,13 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@farm.js/cli@0.1.87':
-    resolution: {integrity: sha512-MgVZJRtYogOLNx3ghJo4m/PpTrKp5hD2PCpdnG7bGKHBF0tQ/CH5kBOQSE1WR7x9LTmJk398U0JnU3fooacojg==}
+  '@farm.js/cli@0.2.1':
+    resolution: {integrity: sha512-gcnY7p4IrWCl0cak/F01ThRdmj5XaspGNCI6Si+e4lc8OACGHMx2U/4sz+gRgyGKV9xVd78199cnD/ugJ6bV0A==}
     engines: {node: '>=22.13.0'}
     hasBin: true
 
-  '@farm.js/core@0.1.87':
-    resolution: {integrity: sha512-DGNFmBCCVh+9Xds5vlLpOlgXQ87N5yXITXeHgPDI53qkd6q1K3a+3mw/cbJ9ngVgxJ/fVFkodjxfdnRKsDPG4g==}
+  '@farm.js/core@0.2.1':
+    resolution: {integrity: sha512-BKT9kBLHn6zGbAMWCsod6PDCf3ji3GIDUOGPEi6L0CCrRsrJz8ruTKax3xaFeI5eCs+kWaE4h81Ad8OOhPdjnw==}
     engines: {node: '>=22.13.0'}
     peerDependencies:
       '@farming-labs/docs': ^0.2.118
@@ -441,8 +441,8 @@ packages:
     resolution: {integrity: sha512-9Rmep2U0eCCWx6zwLb1VAfjbYfsbGtXBsMZusSvYkbCV+3eEcz6+GhfOi7A8gfp7JiAdkiOpmGhmaJnc8wEb1A==}
     engines: {node: '>=20.0.0'}
 
-  '@farming-labs/docs@0.2.152':
-    resolution: {integrity: sha512-MXrC6p6Sppr9LXdlTXPBqDiSrQN0pHHtxBI0ScDlppDwdz9lHn5WFEvBkVl7MWm5W4uaduRfeY3zfB7f5hFSjg==}
+  '@farming-labs/docs@0.2.156':
+    resolution: {integrity: sha512-2phBU5GHUH47iExSVJOOHjanj5pLH/Wce/5KnpPUsyaM8wIMbDjoJaHMHj/ySkkRLFo0ES5egasB78U1tsCXJA==}
     engines: {node: '>=20'}
     hasBin: true
     peerDependencies:
@@ -454,14 +454,18 @@ packages:
       react:
         optional: true
 
-  '@farming-labs/farmjs@0.2.152':
-    resolution: {integrity: sha512-dARG4g79ouDQqNREE73ENYrhgAcIgjzKtmcHrbW9VtB40juLNCAgRl6nlW2zpfy3YVrGPsuOUfiE9TDriVH96w==}
+  '@farming-labs/farmjs@0.2.156':
+    resolution: {integrity: sha512-we5ZUeb3URA1Y2utv2T+9SEGPMrpq/WJfmcrh6Ex5CmzCCaqKCl+OdTm8V06uUeXwmrYwxKSJjM/Z3I8NbjiCw==}
     peerDependencies:
       '@farm.js/core': ^0.1.0-beta.106
       '@farming-labs/docs': '>=0.2.137'
       '@farming-labs/theme': <0.2.133 || >=0.2.133-perf.0
       react: ^18.2.0 || ^19.0.0
       react-dom: ^18.2.0 || ^19.0.0
+      vitest: '>=3.0.0'
+    peerDependenciesMeta:
+      vitest:
+        optional: true
 
   '@farming-labs/orm-d1@0.0.66':
     resolution: {integrity: sha512-bjjk9fK4BepblqoUM1ONCLf8xnlqD0/JCK13A0+M7F3e2O+/19/37qq3XtN5N0YfgeGZVi+4dSQ4RpnSJzSvRQ==}
@@ -592,10 +596,10 @@ packages:
   '@farming-labs/orm@0.0.66':
     resolution: {integrity: sha512-YC68T6BDN/uDdMmInRD2mi8U70XqG28Uj9O5lLWHETQSsSqNrdY2NngZd2kycdzxDk+UuGfoIno3EgWKCFT6mA==}
 
-  '@farming-labs/theme@0.2.152':
-    resolution: {integrity: sha512-6/aDssIZYSU7+oYtCyhTpMqCI81f/7sZz8zYW3s8bdq+Xu7wltZuJDCoPC2AJTdjh3WCqr7k+Bh1mKBbUs9S7w==}
+  '@farming-labs/theme@0.2.156':
+    resolution: {integrity: sha512-3IFKR953RYsttBLlPCUl6veG31I/0/iDt7wu7GcmDNwN8WlmJ2e3S+ukBAAaBmfx8Mpw6UMgwJjKeyrF4DOHbQ==}
     peerDependencies:
-      '@farming-labs/docs': ^0.2.152
+      '@farming-labs/docs': ^0.2.156
       next: '>=16.0.0'
       react: '>=19.2.0'
       react-dom: '>=19.2.0'
@@ -4475,9 +4479,9 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@farm.js/cli@0.1.87(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)':
+  '@farm.js/cli@0.2.1(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)':
     dependencies:
-      '@farm.js/core': 0.1.87(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)
+      '@farm.js/core': 0.2.1(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)
       '@farm.js/tunnel': 0.1.2
       commander: 11.1.0
       croner: 9.1.0
@@ -4547,7 +4551,7 @@ snapshots:
       - utf-8-validate
       - yaml
 
-  '@farm.js/core@0.1.87(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)':
+  '@farm.js/core@0.2.1(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)':
     dependencies:
       '@farm.js/islx': 0.0.30(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
       '@farming-labs/orm': 0.0.66
@@ -4557,7 +4561,6 @@ snapshots:
       '@jridgewell/trace-mapping': 0.3.31
       '@libsql/core': 0.17.4
       '@libsql/hrana-client': 0.10.0
-      '@mdx-js/mdx': 3.1.1(supports-color@10.2.2)
       '@opentelemetry/api': 1.9.1
       '@vitejs/plugin-react': 6.1.2(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
       better-call: 1.4.5(zod@4.6.7)
@@ -4571,7 +4574,6 @@ snapshots:
       pg: 8.23.1
       picocolors: 1.1.1
       promise-limit: 2.7.0
-      remark-gfm: 4.0.1(supports-color@10.2.2)
       rolldown: 1.3.0
       sugar-high: 0.9.5
       supports-color: 10.2.2
@@ -4580,7 +4582,7 @@ snapshots:
       vite: 8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
       zod: 4.6.7
     optionalDependencies:
-      '@farming-labs/docs': 0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)
+      '@farming-labs/docs': 0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)
       '@tailwindcss/vite': 4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
@@ -4690,7 +4692,7 @@ snapshots:
       '@farm.js/tunnel-win32-arm64-msvc': 0.1.2
       '@farm.js/tunnel-win32-x64-msvc': 0.1.2
 
-  '@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)':
+  '@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)':
     dependencies:
       '@clack/prompts': 1.8.1
       '@modelcontextprotocol/server': 2.3.0
@@ -4714,11 +4716,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@farming-labs/farmjs@0.2.152(dab2ac3314d53bd0a310dd19e709df65)':
+  '@farming-labs/farmjs@0.2.156(2b790689c18030843d1884a4fe51d7e7)':
     dependencies:
-      '@farm.js/core': 0.1.87(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)
-      '@farming-labs/docs': 0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)
-      '@farming-labs/theme': 0.2.152(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mdx-js/mdx@3.1.1(supports-color@10.2.2))(@modelcontextprotocol/server@2.3.0)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/mdx@2.0.14)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
+      '@farm.js/core': 0.2.1(@aws-sdk/client-dynamodb@3.1152.0)(@aws-sdk/lib-dynamodb@3.1152.0(@aws-sdk/client-dynamodb@3.1152.0))(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mikro-orm/core@7.2.0)(@prisma/client@6.19.3(typescript@7.0.2))(@tailwindcss/vite@4.3.3(vite@8.3.4(@types/node@26.6.5)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)))(@types/node@26.6.5)(@xata.io/client@0.30.1(typescript@7.0.2))(crossws@0.4.17(srvx@1.0.4))(drizzle-orm@0.45.2(@opentelemetry/api@1.9.1)(@prisma/client@6.19.3(typescript@7.0.2))(@xata.io/client@0.30.1(typescript@7.0.2))(kysely@0.28.17)(pg@8.23.1))(esbuild@0.28.2)(jiti@2.7.0)(kysely@0.28.17)(mongodb@6.21.0)(mongoose@8.24.4(supports-color@10.2.2))(ocache@0.3.1)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(sequelize@6.37.8(pg@8.23.1)(supports-color@10.2.2))(sharp@0.35.5(@types/node@26.6.5))(typeorm@0.3.31(mongodb@6.21.0)(pg@8.23.1)(supports-color@10.2.2))(yaml@2.9.1)
+      '@farming-labs/docs': 0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)
+      '@farming-labs/theme': 0.2.156(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mdx-js/mdx@3.1.1(supports-color@10.2.2))(@modelcontextprotocol/server@2.3.0)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/mdx@2.0.14)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)
       '@mdx-js/mdx': 3.1.1(supports-color@10.2.2)
       '@mdx-js/rollup': 3.1.1(rollup@4.63.4)(supports-color@10.2.2)
       '@scalar/core': 0.4.6
@@ -4943,9 +4945,9 @@ snapshots:
 
   '@farming-labs/orm@0.0.66': {}
 
-  '@farming-labs/theme@0.2.152(@farming-labs/docs@0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mdx-js/mdx@3.1.1(supports-color@10.2.2))(@modelcontextprotocol/server@2.3.0)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/mdx@2.0.14)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)':
+  '@farming-labs/theme@0.2.156(@farming-labs/docs@0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2))(@mdx-js/mdx@3.1.1(supports-color@10.2.2))(@modelcontextprotocol/server@2.3.0)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/mdx@2.0.14)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.3)':
     dependencies:
-      '@farming-labs/docs': 0.2.152(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)
+      '@farming-labs/docs': 0.2.156(@vercel/sandbox@2.9.2)(react@19.3.1)(supports-color@10.2.2)
       fumadocs-core: 16.17.8(@mdx-js/mdx@3.1.1(supports-color@10.2.2))(@modelcontextprotocol/server@2.3.0)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/react@19.3.3)(lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(zod@4.6.7)
       fumadocs-ui: 16.17.8(@types/mdx@2.0.14)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(fumadocs-core@16.17.8(@mdx-js/mdx@3.1.1(supports-color@10.2.2))(@modelcontextprotocol/server@2.3.0)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/react@19.3.3)(lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(zod@4.6.7))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.3)
       gray-matter: 4.0.3

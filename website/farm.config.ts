@@ -28,8 +28,19 @@ export default withDocs(defineConfig({
   images: {
     provider: "none",
   },
+  // The branded page answers every URL nothing else does, as Farm's built
+  // 404.html on the CDN and from the server; `/404` still renders it too.
+  notFound: {
+    component: "src/app/404/page.tsx",
+  },
   deploy: {
     target: "vercel",
+  },
+  experimental: {
+    // Farm lists every path its server answers (docs, `/api/docs`, the
+    // `/.well-known` endpoints, `/mcp`, `llms.txt`) and gives every other URL
+    // the built 404 page from the CDN instead of a function run.
+    staticNotFound: true,
   },
 }), {
   // Wraps every docs page; it also hosts the "Copy .md" clipboard listener.
