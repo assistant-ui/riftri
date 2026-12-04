@@ -13,17 +13,30 @@ const docsRuntime = `export default { fetch: (request) => {
   return new Response("missing", { status: 404 });
 } };`;
 
+// The shape of the route table Farm.js 0.2 writes with
+// `experimental.staticNotFound`: what its server answers goes to the runtime,
+// and every other URL gets the built 404 page.
+const markdownAccept = [{ type: "header", key: "accept", value: ".*text/(?:markdown|plain).*" }];
+const farmRuntimeRoute = { src: "^(?:/docs/?|/|/api(?:/.*)?|/\\.well-known(?:/.*)?|/mcp(?:/.*)?|/docs(?:/.*)?|/api/docs(?:/.*)?|/__farm_docs/browser\\.css/?|/.*\\.md)$", dest: "/__nitro" };
+const farmNotFoundRoute = { src: "/.*", dest: "/404.html", status: 404 };
+const farmRoutes = [
+  { src: "^(?:/404|/)$", has: markdownAccept, dest: "/__nitro" },
+  { headers: { "cache-control": "public, max-age=0, must-revalidate", Link: '</index.md>; rel="alternate"; type="text/markdown"' }, src: "/" },
+  { src: "^/assets/(.*)$", headers: { "Cache-Control": "public, max-age=31536000, immutable" }, continue: true },
+  { handle: "filesystem" },
+  farmRuntimeRoute,
+  { src: "/.*", has: markdownAccept, dest: "/__nitro" },
+  farmNotFoundRoute,
+];
+const staticFiles = ["index.html", "index.md", "install.sh", "install.ps1", "robots.txt", "sitemap.xml", "404/index.html", "404.html"];
+
 // A complete docs build output whose runtime is `runtimeSource`.
-async function docsOutput(t, runtimeSource) {
+async function docsOutput(t, runtimeSource, routes = farmRoutes) {
   const output = fs.mkdtempSync(path.join(os.tmpdir(), "riftri-docs-runtime-output-"));
   t.after(() => fs.rmSync(output, { recursive: true, force: true }));
   fs.mkdirSync(path.join(output, "static/404"), { recursive: true });
-  for (const name of ["index.html", "index.md", "install.sh", "install.ps1", "robots.txt", "sitemap.xml", "404/index.html"]) {
-    fs.writeFileSync(path.join(output, "static", name), name);
-  }
-  fs.writeFileSync(path.join(output, "config.json"), JSON.stringify({ version: 3, routes: [
-    { src: "^/assets/(.*)$", headers: { "Cache-Control": "public, max-age=31536000, immutable" }, continue: true },
-  ] }));
+  for (const name of staticFiles) fs.writeFileSync(path.join(output, "static", name), name);
+  fs.writeFileSync(path.join(output, "config.json"), JSON.stringify({ version: 3, framework: { version: "3" }, routes }));
   const runtime = path.join(output, "functions/__nitro.func");
   fs.mkdirSync(path.join(runtime, "farm-docs-content"), { recursive: true });
   fs.writeFileSync(path.join(runtime, "index.mjs"), runtimeSource);
@@ -44,27 +57,12 @@ test("website finalization preserves installers and Markdown without a server ru
   fs.mkdirSync(path.join(output, "static"), { recursive: true });
   fs.mkdirSync(path.join(output, "functions", "__nitro.func"), { recursive: true });
   const markdown = "# Riftri\n\n## Installation\n\n```sh\ncurl -fsSL https://riftri.dev/install.sh | bash\n```\n";
-  for (const name of ["index.html", "index.md", "install.sh", "install.ps1", "robots.txt", "sitemap.xml"]) {
+  fs.mkdirSync(path.join(output, "static", "404"));
+  for (const name of staticFiles) {
     fs.writeFileSync(path.join(output, "static", name), name === "index.md" ? markdown : name);
   }
-  fs.mkdirSync(path.join(output, "static", "404"));
-  fs.writeFileSync(path.join(output, "static", "404", "index.html"), "404");
   fs.writeFileSync(path.join(output, "nitro.json"), "{}");
-  fs.writeFileSync(
-    path.join(output, "config.json"),
-    JSON.stringify({
-      version: 3,
-      routes: [
-        {
-          src: "^/assets/.+$",
-          headers: { "Cache-Control": "public, max-age=31536000, immutable" },
-          continue: true,
-        },
-        { handle: "filesystem" },
-        { src: "/(.*)", dest: "/__nitro" },
-      ],
-    }),
-  );
+  fs.writeFileSync(path.join(output, "config.json"), JSON.stringify({ version: 3, routes: farmRoutes }));
 
   const { finalizeStaticWebsite } = await import("../scripts/finalize-static-website.mjs");
   await finalizeStaticWebsite(output);
@@ -93,14 +91,26 @@ test("website finalization preserves installers and Markdown without a server ru
     continue: true,
   });
   assert.equal(fs.readFileSync(path.join(output, "static/index.md"), "utf8"), markdown);
+  // Without the runtime, Farm's routes to it go; its static 404 stays last.
   assert.ok(config.routes.every((route) => route.dest !== "/__nitro"));
+  assert.deepEqual(config.routes.slice(-3), [farmRoutes[2], { handle: "filesystem" }, farmNotFoundRoute]);
+});
 
-  // The error phase must come after the filesystem handle, or every request
-  // would fall through to the 404 page.
-  const filesystemIndex = config.routes.findIndex((route) => route.handle === "filesystem");
-  const errorIndex = config.routes.findIndex((route) => route.handle === "error");
-  assert.ok(errorIndex > filesystemIndex);
-  assert.deepEqual(config.routes.at(-1), { src: "/.*", status: 404, dest: "/404" });
+test("finalization refuses a build without Farm's static 404 route", async (t) => {
+  // Farm.js without `experimental.staticNotFound` sends every other URL to
+  // the runtime. Keeping that would run the function for every unknown URL;
+  // dropping it would leave Vercel's unbranded error page.
+  for (const routes of [
+    [farmRoutes[2], { handle: "filesystem" }, { src: "/(.*)", dest: "/__nitro" }],
+    farmRoutes.slice(0, -1),
+  ]) {
+    const output = await docsOutput(t, docsRuntime, routes);
+    const before = fs.readFileSync(path.join(output, "config.json"), "utf8");
+    const { finalizeStaticWebsite } = await import("../scripts/finalize-static-website.mjs");
+    await assert.rejects(finalizeStaticWebsite(output, { docs: true }), /static 404 route; keep `experimental\.staticNotFound` on/);
+    assert.equal(fs.readFileSync(path.join(output, "config.json"), "utf8"), before);
+    assert.ok(fs.existsSync(path.join(output, "functions/__nitro.func/index.mjs")));
+  }
 });
 
 test("website finalization rejects a build missing its crawler files", async (t) => {
@@ -132,17 +142,15 @@ test("website finalization rejects a build missing its Markdown guide before cle
 });
 
 test("finalization refuses a build with no immutable asset route", async (t) => {
-  // The rebuilt route table keeps exactly one route from the build output,
-  // found by searching for the literal "immutable". If the framework changed
-  // how it emits that header, the route would vanish from production with no
-  // error anywhere: finalization succeeds, and verify-website.mjs checks no
-  // asset's Cache-Control. riftri.dev serves hashed assets immutable today.
+  // Finalization finds the asset route by searching for the literal
+  // "immutable". If the framework changed how it emits that header, long-term
+  // caching would vanish from production with no error anywhere:
+  // verify-website.mjs checks no asset's Cache-Control. riftri.dev serves
+  // hashed assets immutable today.
   const output = fs.mkdtempSync(path.join(os.tmpdir(), "riftri-cache-output-"));
   t.after(() => fs.rmSync(output, { recursive: true, force: true }));
   fs.mkdirSync(path.join(output, "static/404"), { recursive: true });
-  for (const name of ["index.html", "index.md", "install.sh", "install.ps1", "robots.txt", "sitemap.xml", "404/index.html"]) {
-    fs.writeFileSync(path.join(output, "static", name), name);
-  }
+  for (const name of staticFiles) fs.writeFileSync(path.join(output, "static", name), name);
   // An asset route that caches for a year but drops the immutable directive:
   // present, plausible, and invisible to the search this script relies on.
   fs.writeFileSync(
@@ -155,6 +163,8 @@ test("finalization refuses a build with no immutable asset route", async (t) => 
           headers: { "Cache-Control": "public, max-age=31536000" },
           continue: true,
         },
+        { handle: "filesystem" },
+        farmNotFoundRoute,
       ],
     }),
   );
@@ -174,27 +184,12 @@ test("website build always runs static output finalization", () => {
   assert.match(scripts.build, /farm build && node \.\.\/package\/scripts\/finalize-static-website\.mjs$/);
 });
 
-test("docs finalization retains only the narrow docs runtime routes", async (t) => {
+test("docs finalization keeps Farm's route table behind the site's own headers", async (t) => {
   const output = fs.mkdtempSync(path.join(os.tmpdir(), "riftri-docs-output-"));
   t.after(() => fs.rmSync(output, { recursive: true, force: true }));
   fs.mkdirSync(path.join(output, "static/404"), { recursive: true });
-  for (const name of ["index.html", "index.md", "install.sh", "install.ps1", "robots.txt", "sitemap.xml", "404/index.html"]) {
-    fs.writeFileSync(path.join(output, "static", name), name);
-  }
-  // A real build always emits this route; finalization now refuses without it.
-  fs.writeFileSync(
-    path.join(output, "config.json"),
-    JSON.stringify({
-      version: 3,
-      routes: [
-        {
-          src: "^/assets/(.*)$",
-          headers: { "Cache-Control": "public, max-age=31536000, immutable" },
-          continue: true,
-        },
-      ],
-    }),
-  );
+  for (const name of staticFiles) fs.writeFileSync(path.join(output, "static", name), name);
+  fs.writeFileSync(path.join(output, "config.json"), JSON.stringify({ version: 3, framework: { version: "3" }, routes: farmRoutes }));
   const { finalizeStaticWebsite } = await import("../scripts/finalize-static-website.mjs");
   await assert.rejects(finalizeStaticWebsite(output, { docs: true }), { code: "ENOENT" });
   const runtime = path.join(output, "functions/__nitro.func");
@@ -214,6 +209,13 @@ test("docs finalization retains only the narrow docs runtime routes", async (t) 
   await finalizeStaticWebsite(output, { docs: true });
   assert.ok(fs.existsSync(path.join(runtime, "index.mjs")));
   const config = JSON.parse(fs.readFileSync(path.join(output, "config.json")));
+  assert.deepEqual(config.framework, { version: "3" });
+  // Farm's table follows unchanged: its runtime routes for docs, search, and
+  // the `/.well-known` endpoints, then the static 404 for every other URL.
+  // The site adds no runtime route of its own.
+  const farmStart = config.routes.length - farmRoutes.length;
+  assert.deepEqual(config.routes.slice(farmStart), farmRoutes);
+  assert.ok(config.routes.slice(0, farmStart).every((entry) => entry.continue === true && !entry.dest));
   const markdownRoute = config.routes.find((entry) => entry.headers?.["Content-Disposition"] === "inline");
   assert.equal(markdownRoute.headers["Content-Type"], "text/plain; charset=utf-8");
   assert.equal(markdownRoute.headers["X-Content-Type-Options"], "nosniff");
@@ -224,17 +226,8 @@ test("docs finalization retains only the narrow docs runtime routes", async (t) 
   assert.ok(!config.routes.some((entry) => entry.src === "^/docs(?:/.*)?/agent\\.md$"));
   for (const url of ["/docs.md", "/docs/cli.md", "/docs/benchmarks/assistant-ui.md"]) assert.ok(new RegExp(markdownRoute.src).test(url));
   for (const url of ["/docs", "/docs/cli", "/api/docs", "/docs-unrelated.md"]) assert.ok(!new RegExp(markdownRoute.src).test(url));
-  const route = config.routes.find((entry) => entry.dest === "/__nitro" && new RegExp(entry.src).test("/docs"));
-  const pattern = new RegExp(route.src);
-  for (const url of ["/docs", "/docs.md", "/docs/cli", "/docs/cli.md", "/api/docs"]) assert.ok(pattern.test(url), url);
-  for (const url of ["/", "/index.md", "/install.sh", "/api/unknown", "/api/docs/mcp", "/docs-unrelated"]) assert.ok(!pattern.test(url), url);
-  assert.equal(route.headers["Cache-Control"], "no-store");
-  assert.match(route.headers.Vary, /x-farm-docs-navigation/);
-  assert.ok(config.routes.indexOf(route) > config.routes.findIndex((entry) => entry.handle === "filesystem"));
-  assert.ok(config.routes.indexOf(route) < config.routes.findIndex((entry) => entry.handle === "error"));
-  // Every docs page links the adapter's stylesheet, which the narrow runtime
-  // route above never reaches, so it ships as a static file instead.
-  assert.ok(!pattern.test("/__farm_docs/browser.css"));
+  // Every docs page links the adapter's stylesheet. The CDN serves a static
+  // copy before Farm's runtime route for it would run the function.
   assert.equal(fs.readFileSync(path.join(output, "static/__farm_docs/browser.css"), "utf8"), "@layer farm-docs-adapter{}");
   const stylesheetRoute = config.routes.find((entry) => entry.src === "^/__farm_docs/browser\\.css$");
   assert.deepEqual(stylesheetRoute, {
@@ -246,59 +239,30 @@ test("docs finalization retains only the narrow docs runtime routes", async (t) 
 });
 
 test("docs finalization fails closed when the runtime does not serve the docs stylesheet", async (t) => {
-  const output = fs.mkdtempSync(path.join(os.tmpdir(), "riftri-docs-css-output-"));
-  t.after(() => fs.rmSync(output, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(output, "static/404"), { recursive: true });
-  for (const name of ["index.html", "index.md", "install.sh", "install.ps1", "robots.txt", "sitemap.xml", "404/index.html"]) {
-    fs.writeFileSync(path.join(output, "static", name), name);
-  }
-  fs.writeFileSync(path.join(output, "config.json"), JSON.stringify({ version: 3, routes: [
-    { src: "^/assets/(.*)$", headers: { "Cache-Control": "public, max-age=31536000, immutable" }, continue: true },
-  ] }));
-  const runtime = path.join(output, "functions/__nitro.func");
-  fs.mkdirSync(path.join(runtime, "farm-docs-content"), { recursive: true });
-  fs.writeFileSync(path.join(runtime, "index.mjs"), 'export default { fetch: () => new Response("missing", { status: 404 }) };');
-  fs.writeFileSync(path.join(runtime, "farm-docs-content/page.md"), "# Docs");
-  const { pages } = await import("../scripts/stage-website-docs.mjs");
-  for (const page of pages) {
-    const reference = page.slug ? path.join(output, "static/docs", `${page.slug}.md`) : path.join(output, "static/docs.md");
-    fs.mkdirSync(path.dirname(reference), { recursive: true });
-    fs.writeFileSync(reference, "# Full reference");
-  }
+  const output = await docsOutput(t, 'export default { fetch: () => new Response("missing", { status: 404 }) };');
   const { finalizeStaticWebsite } = await import("../scripts/finalize-static-website.mjs");
   await assert.rejects(finalizeStaticWebsite(output, { docs: true }), /browser\.css as CSS \(HTTP 404/);
   assert.ok(!fs.existsSync(path.join(output, "static/__farm_docs")));
 });
 
-test("docs finalization keeps Farm's well-known endpoints on the runtime", async (t) => {
-  // Farm.js Infra and other tools discover the app from these, and only the
-  // runtime answers them. Like Farm's own static-404 routes, the whole prefix
-  // stays on the runtime.
-  const output = await docsOutput(t, docsRuntime);
+test("docs finalization fails closed when Farm's routes do not reach its app manifest", async (t) => {
+  // Farm.js Infra discovers the app from it, and only the runtime answers it.
+  const routes = farmRoutes.map((entry) => entry === farmRuntimeRoute
+    ? { ...entry, src: entry.src.replace("|/\\.well-known(?:/.*)?", "") }
+    : entry);
+  assert.notDeepEqual(routes, farmRoutes);
+  const output = await docsOutput(t, docsRuntime, routes);
   const { finalizeStaticWebsite } = await import("../scripts/finalize-static-website.mjs");
-  await finalizeStaticWebsite(output, { docs: true });
-  const config = JSON.parse(fs.readFileSync(path.join(output, "config.json")));
-  const route = config.routes.find((entry) => entry.dest === "/__nitro" && new RegExp(entry.src).test("/.well-known/farmjs.json"));
-  assert.ok(route, "expected a runtime route for /.well-known/farmjs.json");
-  // Farm 0.1.34's manifest path, and the endpoints an app turns on.
-  for (const url of ["/.well-known/farmjs", "/.well-known/ai-catalog.json", "/.well-known/api-catalog", "/.well-known/agent.json", "/.well-known/llms.txt", "/.well-known"]) {
-    assert.ok(new RegExp(route.src).test(url), url);
-  }
-  for (const url of ["/.well-knownx", "/app/.well-known/farmjs.json", "/install.sh", "/"]) {
-    assert.ok(!config.routes.some((entry) => entry.dest === "/__nitro" && new RegExp(entry.src).test(url)), url);
-  }
-  // The runtime's own caching, ETag, and CORS headers reach the client.
-  assert.equal(route.headers, undefined);
-  assert.ok(config.routes.indexOf(route) > config.routes.findIndex((entry) => entry.handle === "filesystem"));
-  assert.ok(config.routes.indexOf(route) < config.routes.findIndex((entry) => entry.handle === "error"));
+  await assert.rejects(finalizeStaticWebsite(output, { docs: true }), /routes do not send \/\.well-known\/farmjs\.json to the runtime/);
 });
 
 test("docs finalization fails closed when the runtime does not serve Farm's app manifest", async (t) => {
   const output = await docsOutput(t, `export default { fetch: (request) => new URL(request.url).pathname === "/__farm_docs/browser.css"
     ? new Response("@layer farm-docs-adapter{}", { headers: { "Content-Type": "text/css; charset=utf-8" } })
     : new Response("missing", { status: 404 }) };`);
+  const before = fs.readFileSync(path.join(output, "config.json"), "utf8");
   const { finalizeStaticWebsite } = await import("../scripts/finalize-static-website.mjs");
   await assert.rejects(finalizeStaticWebsite(output, { docs: true }), /farmjs\.json as JSON \(HTTP 404/);
-  // The route table is rebuilt only after every check passes.
-  assert.ok(!JSON.parse(fs.readFileSync(path.join(output, "config.json"))).routes.some((entry) => entry.dest === "/__nitro"));
+  // The route table is written only after every check passes.
+  assert.equal(fs.readFileSync(path.join(output, "config.json"), "utf8"), before);
 });

@@ -63,22 +63,27 @@ Use `node scripts/stage-doc-icons.mjs --check` to check the generated registry.
 After editing a canonical Markdown file during development, rerun `pnpm run stage`.
 After changing `docs.config.ts`, restart the dev server.
 
-The build keeps the adapter's Vercel function for public `/docs` pages, their
-Markdown mirrors, and `/api/docs` search. Static agent companions resolve before
-that runtime. The function also answers Farm's well-known endpoints under
-`/.well-known/`, as Farm's own Vercel routes do, including the app manifest at
-`/.well-known/farmjs.json` that Farm.js Infra reads to find the site's tools;
-finalization fails if the built function stops serving the manifest. All other
-routes retain the existing static handling.
+The build keeps the adapter's Vercel function, and Farm.js decides what reaches
+it (`experimental.staticNotFound` in `farm.config.ts`). Farm's route table sends
+the paths its server answers to the function: public `/docs` pages, their
+Markdown mirrors, `/api/docs` search, and Farm's well-known endpoints under
+`/.well-known/`, including the app manifest at `/.well-known/farmjs.json` that
+Farm.js Infra reads to find the site's tools. Every other URL gets the branded
+404 page (`notFound.component`) from the CDN as Farm's built `404.html`, with
+status 404. Static files, agent companions included, resolve before the function.
+Finalization keeps Farm's table as written and only adds this site's own
+response headers in front of it; it fails if Farm stops emitting the static 404
+route or the function stops serving the manifest.
 Every docs page also links the adapter's `/__farm_docs/browser.css`, a
-lowest-layer copy of the theme CSS the site bundle already compiles. Only the
-runtime serves it, so finalization publishes the runtime's response as a static
-file with the runtime's immutable caching. The browser suite fails on any
-same-origin 4xx while loading docs pages, and `pnpm verify:production` checks
-every stylesheet the deployed docs link.
-Docs responses are not CDN-cached because HTML and client navigation payloads
-share URLs. `pnpm preview:static` now previews both parts of this finalized
-output; it imports the built function, not the source dev server.
+lowest-layer copy of the theme CSS the site bundle already compiles.
+Finalization publishes the runtime's response as a static file with the
+runtime's immutable caching, so the CDN answers it without running the function.
+The browser suite fails on any same-origin 4xx while loading docs pages, and
+`pnpm verify:production` checks every stylesheet the deployed docs link.
+Docs pages carry the adapter's own cache headers: Vercel keeps the headers a
+function sets over a route's. Search results set none, so finalization marks
+them `no-store`. `pnpm preview:static` now previews both parts of this
+finalized output; it imports the built function, not the source dev server.
 `RIFTRI_PREVIEW_PORT` overrides the default preview/browser-test port.
 
 `pnpm run stage && pnpm generate` refreshes Farm's route types when the page map
@@ -136,7 +141,7 @@ Vercel project, with DNS managed by Cloudflare. The Windows/manual guide links
 to the repository's installation documentation.
 
 Website development requires Node.js 22.13 or newer (CI uses Node.js 26),
-matching Farm.js core and CLI 0.1.0. This does not change the npm launcher's
+matching Farm.js core and CLI 0.2. This does not change the npm launcher's
 Node.js requirement.
 
 ```console
@@ -186,9 +191,11 @@ navigation test routes the canonical URL to the local build's exact response,
 so CI does not depend on the public deployment. Screenshots and failure traces
 are retained in `test-results/` and uploaded by CI. Run `pnpm preview:static`
 to inspect that same build at `http://127.0.0.1:4318` without a dev server.
-The preview honors the finalized static-file overrides and error-phase 404
-route, including its status, HTML body, and HEAD behavior. It is a preview of
-this site's hybrid output, not a general Vercel routing emulator.
+The preview follows the finalized route table in Vercel's order: the routes
+before the filesystem, static files with their overrides, then Farm's runtime
+routes and its static 404, including that page's status, HTML body, and HEAD
+behavior. It is a preview of this site's hybrid output, not a general Vercel
+routing emulator.
 
 ## Automatic deployment
 
