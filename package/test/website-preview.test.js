@@ -34,6 +34,33 @@ test("static agent references take precedence over the docs runtime", async (t) 
   assert.equal(rendered.headers.get("cache-control"), "no-store");
 });
 
+test("static preview serves every runtime route with only that route's headers", async (t) => {
+  const output = await fs.mkdtemp(path.join(os.tmpdir(), "riftri-runtime-preview-test-"));
+  t.after(() => fs.rm(output, { recursive: true, force: true }));
+  await fs.mkdir(path.join(output, "static"), { recursive: true });
+  await fs.mkdir(path.join(output, "functions/__nitro.func"), { recursive: true });
+  await fs.writeFile(path.join(output, "functions/__nitro.func/index.mjs"),
+    'export default { fetch: (request) => new Response(new URL(request.url).pathname, { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=0, must-revalidate" } }) };');
+  await fs.writeFile(path.join(output, "config.json"), JSON.stringify({ version: 3, routes: [
+    { handle: "filesystem" },
+    { src: "^/docs(?:/.*)?$", dest: "/__nitro", headers: { "Cache-Control": "no-store" } },
+    { src: "^/\\.well-known(?:/.*)?$", dest: "/__nitro" },
+  ] }));
+  const { createStaticPreview } = await import("../../website/scripts/serve-static.mjs");
+  const server = await createStaticPreview(output);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const docs = await fetch(`${base}/docs/installation`);
+  assert.equal(await docs.text(), "/docs/installation");
+  assert.equal(docs.headers.get("cache-control"), "no-store");
+  const manifest = await fetch(`${base}/.well-known/farmjs.json`);
+  assert.equal(manifest.status, 200);
+  assert.equal(await manifest.text(), "/.well-known/farmjs.json");
+  assert.equal(manifest.headers.get("cache-control"), "public, max-age=0, must-revalidate");
+  assert.equal((await fetch(`${base}/unrelated`)).status, 404);
+});
+
 test("static preview honors route overrides, branded errors, HEAD, and containment", async (t) => {
   const output = await fs.mkdtemp(path.join(os.tmpdir(), "riftri-preview-test-"));
   t.after(() => fs.rm(output, { recursive: true, force: true }));

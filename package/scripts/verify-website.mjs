@@ -53,6 +53,9 @@ export async function verifyWebsite({ baseUrl = "https://riftri.dev", revision =
   // routes never reach; finalization publishes it as a static file.
   assert.ok(stylesheets.size > 0, "docs pages link no same-origin stylesheets");
   for (const route of stylesheets) await get(route, 200, "text/css");
+  // Farm.js Infra discovers the site from this manifest; only the runtime answers it.
+  const manifest = await (await get("/.well-known/farmjs.json", 200, "application/json")).json();
+  assert.equal(typeof manifest?.app?.farm, "string", "expected Farm's app manifest");
   const search = await (await get("/api/docs?query=OverlayFS", 200, "application/json")).json();
   assert.ok(Array.isArray(search) && search.length > 0, "expected documentation search results");
   for (const page of pages) {

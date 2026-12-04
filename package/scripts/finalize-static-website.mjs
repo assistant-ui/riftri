@@ -53,6 +53,24 @@ async function publishDocsBrowserCss(outputDirectory, staticDirectory) {
   };
 }
 
+// Farm.js answers its well-known endpoints from the runtime, among them the
+// public app manifest Farm.js Infra reads to discover the app. Farm's own
+// Vercel routes keep the whole `/.well-known` prefix on the runtime even when
+// they serve a static 404 (`experimental.staticNotFound`, Farm.js 0.2.0), so
+// the prefix joins the narrow runtime routes the same way, with the runtime's
+// own headers.
+const farmManifestPath = "/.well-known/farmjs.json";
+const wellKnownRoute = { src: "^/\\.well-known(?:/.*)?$", dest: "/__nitro" };
+
+async function checkFarmManifest(outputDirectory) {
+  const runtime = (await import(pathToFileURL(path.join(outputDirectory, "functions/__nitro.func/index.mjs")).href)).default;
+  const response = await runtime?.fetch?.(new Request(`https://riftri.dev${farmManifestPath}`));
+  const type = response?.headers.get("content-type") ?? "";
+  if (response?.status !== 200 || !type.startsWith("application/json")) {
+    throw new Error(`docs runtime did not serve ${farmManifestPath} as JSON (HTTP ${response?.status}, ${type || "no content type"}); keep \`agent.manifest\` on in farm.config.ts`);
+  }
+}
+
 // Vercel's error phase runs after the filesystem handle misses, so an unknown
 // path serves the prerendered page with a real 404 status instead of the
 // platform's generic body.
@@ -100,6 +118,7 @@ export async function finalizeStaticWebsite(
       await access(reference);
     }
     docsBrowserCssRoute = await publishDocsBrowserCss(outputDirectory, staticDirectory);
+    await checkFarmManifest(outputDirectory);
   } else {
     await rm(path.join(outputDirectory, "functions"), { recursive: true, force: true });
     await rm(path.join(outputDirectory, "nitro.json"), { force: true });
@@ -142,9 +161,11 @@ export async function finalizeStaticWebsite(
       docsBrowserCssRoute,
       immutableAssetRoute,
       { handle: "filesystem" },
-      // Only documentation uses SSR. Installers, the landing page, and the raw
-      // /index.md guide retain their static responses and existing headers.
+      // Only documentation and Farm's well-known endpoints use the runtime.
+      // Installers, the landing page, and the raw /index.md guide retain their
+      // static responses and existing headers.
       docs && { src: "^/(?:docs(?:/.*|\\.md)?|api/docs)$", dest: "/__nitro", headers: { "Cache-Control": "no-store", "Vary": "x-farm-docs-navigation, Accept" } },
+      docs && wellKnownRoute,
       { handle: "error" },
       notFoundRoute,
     ].filter(Boolean),
