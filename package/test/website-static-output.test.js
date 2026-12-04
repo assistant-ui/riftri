@@ -270,18 +270,21 @@ test("docs finalization fails closed when the runtime does not serve the docs st
   assert.ok(!fs.existsSync(path.join(output, "static/__farm_docs")));
 });
 
-test("docs finalization routes Farm's app manifest to the runtime", async (t) => {
-  // Farm.js Infra and other tools discover the app from this manifest, and
-  // only the runtime answers it: no static file exists at either path.
+test("docs finalization keeps Farm's well-known endpoints on the runtime", async (t) => {
+  // Farm.js Infra and other tools discover the app from these, and only the
+  // runtime answers them. Like Farm's own static-404 routes, the whole prefix
+  // stays on the runtime.
   const output = await docsOutput(t, docsRuntime);
   const { finalizeStaticWebsite } = await import("../scripts/finalize-static-website.mjs");
   await finalizeStaticWebsite(output, { docs: true });
   const config = JSON.parse(fs.readFileSync(path.join(output, "config.json")));
   const route = config.routes.find((entry) => entry.dest === "/__nitro" && new RegExp(entry.src).test("/.well-known/farmjs.json"));
   assert.ok(route, "expected a runtime route for /.well-known/farmjs.json");
-  // Farm still answers its 0.1.34 path for tools that read it there.
-  assert.ok(new RegExp(route.src).test("/.well-known/farmjs"));
-  for (const url of ["/.well-known/farmjs.jsonx", "/.well-known/farmjs/", "/app/.well-known/farmjs.json", "/.well-known/other"]) {
+  // Farm 0.1.34's manifest path, and the endpoints an app turns on.
+  for (const url of ["/.well-known/farmjs", "/.well-known/ai-catalog.json", "/.well-known/api-catalog", "/.well-known/agent.json", "/.well-known/llms.txt", "/.well-known"]) {
+    assert.ok(new RegExp(route.src).test(url), url);
+  }
+  for (const url of ["/.well-knownx", "/app/.well-known/farmjs.json", "/install.sh", "/"]) {
     assert.ok(!config.routes.some((entry) => entry.dest === "/__nitro" && new RegExp(entry.src).test(url)), url);
   }
   // The runtime's own caching, ETag, and CORS headers reach the client.

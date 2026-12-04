@@ -44,8 +44,8 @@ export async function createStaticPreview(output = fileURLToPath(new URL("../.ve
       } catch (error) {
         if (!["ENOENT", "ENOTDIR", "EISDIR"].includes(error.code)) throw error;
         // Match Vercel's filesystem-first routing: agent.md companions are
-        // static assets, while the public guides, search, and Farm's app
-        // manifest use the runtime.
+        // static assets, while the public guides, search, and Farm's
+        // well-known endpoints use the runtime.
         const runtimeRoute = runtime && runtimeRoutes.find((route) => new RegExp(route.src).test(pathname));
         if (runtimeRoute) {
           const rendered = await runtime.fetch(new Request(new URL(request.url, `http://${request.headers.host}`), { method: request.method, headers: request.headers }));

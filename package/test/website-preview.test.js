@@ -44,7 +44,7 @@ test("static preview serves every runtime route with only that route's headers",
   await fs.writeFile(path.join(output, "config.json"), JSON.stringify({ version: 3, routes: [
     { handle: "filesystem" },
     { src: "^/docs(?:/.*)?$", dest: "/__nitro", headers: { "Cache-Control": "no-store" } },
-    { src: "^/\\.well-known/farmjs(?:\\.json)?$", dest: "/__nitro" },
+    { src: "^/\\.well-known(?:/.*)?$", dest: "/__nitro" },
   ] }));
   const { createStaticPreview } = await import("../../website/scripts/serve-static.mjs");
   const server = await createStaticPreview(output);
@@ -58,7 +58,7 @@ test("static preview serves every runtime route with only that route's headers",
   assert.equal(manifest.status, 200);
   assert.equal(await manifest.text(), "/.well-known/farmjs.json");
   assert.equal(manifest.headers.get("cache-control"), "public, max-age=0, must-revalidate");
-  assert.equal((await fetch(`${base}/.well-known/other`)).status, 404);
+  assert.equal((await fetch(`${base}/unrelated`)).status, 404);
 });
 
 test("static preview honors route overrides, branded errors, HEAD, and containment", async (t) => {
