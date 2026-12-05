@@ -49,8 +49,8 @@ export async function verifyWebsite({ baseUrl = "https://riftri.dev", revision =
       if (href && new URL(href, baseUrl).origin === new URL(baseUrl).origin) stylesheets.add(new URL(href, baseUrl).pathname);
     }
   }
-  // Includes the adapter's /__farm_docs/browser.css, which the docs runtime
-  // routes never reach; finalization publishes it as a static file.
+  // Includes the adapter's /__farm_docs/browser.css, which finalization
+  // publishes as a static file.
   assert.ok(stylesheets.size > 0, "docs pages link no same-origin stylesheets");
   for (const route of stylesheets) await get(route, 200, "text/css");
   // Farm.js Infra discovers the site from this manifest; only the runtime answers it.
