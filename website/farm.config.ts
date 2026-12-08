@@ -1,20 +1,33 @@
 import { defineConfig } from "@farm.js/core";
 import { withDocs } from "@farming-labs/farmjs/config";
 
+let scopedDocsGlob = false;
+
 export default withDocs(defineConfig({
   vite: {
     plugins: [{
       name: "riftri-public-docs-only",
       enforce: "pre",
+      buildStart() {
+        scopedDocsGlob = false;
+      },
       transform(code: string, id: string) {
-        if (!id.split("?")[0].replace(/\\/g, "/").endsWith("/@farming-labs/farmjs/dist/react.js")) return null;
-        // Adapter 0.2.136 still globs every Markdown file in the project, one
+        if (id !== "\0virtual:farming-labs-farmjs/page-loaders") return null;
+        // Adapter 0.2.163 still globs every Markdown file in the project, one
         // lazy chunk per file, and has no option to scope it. Only staged public
         // guides belong in the UI; the full-reference `.md` companions under
         // public/docs stay raw assets, not adapter pages.
         const broadGlob = 'import.meta.glob("/**/*.{md,mdx}")';
         if (!code.includes(broadGlob)) throw new Error("Review the docs adapter Markdown glob before upgrading it.");
+        scopedDocsGlob = true;
         return { code: code.replace(broadGlob, 'import.meta.glob("/src/app/docs/**/*.{md,mdx}")'), map: null };
+      },
+      buildEnd(error?: Error) {
+        // A build that never loads the page loaders means the adapter moved its
+        // glob again, and the broad one would ship unscoped.
+        if (!error && !this.meta.watchMode && !scopedDocsGlob) {
+          throw new Error("Review the docs adapter Markdown glob before upgrading it.");
+        }
       },
     }],
     // Dev pre-bundling would serve the adapter from .vite/deps, where the
