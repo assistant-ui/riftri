@@ -378,7 +378,9 @@ fn prepare_destination_attributes(
 }
 
 fn set_sparse(file: &File, enabled: bool) -> std::io::Result<()> {
-    let sparse = FILE_SET_SPARSE_BUFFER { SetSparse: enabled };
+    let sparse = FILE_SET_SPARSE_BUFFER {
+        SetSparse: u8::from(enabled),
+    };
     device_io_control_input(file, FSCTL_SET_SPARSE, &sparse)
 }
 
