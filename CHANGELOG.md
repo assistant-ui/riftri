@@ -5,6 +5,16 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ## Unreleased
 
+### Changed
+
+- Integrity markers for immutable bases and worktree snapshots read entry
+  metadata and file bytes on up to eight threads, while one SHA-256 still takes
+  them in walk order. Markers are byte-for-byte unchanged, so existing bases
+  keep verifying. On a 9,394-file assistant-ui base, the verification step of a
+  cached APFS add fell from a 0.346 s to a 0.139 s median over eight
+  interleaved pairs. The whole add takes about 4 s, most of it Git's index
+  refresh, which is unchanged.
+
 ### Fixed
 
 - Named `diff` and `merge` drivers, in the tree or in global and system

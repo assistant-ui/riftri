@@ -1,7 +1,10 @@
-use std::ffi::OsStr;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 
 use sha2::{Digest, Sha256};
 
@@ -62,9 +65,14 @@ pub(crate) fn worktree_marker(root: &Path) -> io::Result<Vec<u8>> {
 
 fn marker_v1(root: &Path, special: SpecialEntries) -> io::Result<Vec<u8>> {
     let mut digest = Sha256::new();
-    let mut scratch = HashScratch::new();
     digest.update(b"riftri-base-content-v1\0");
-    hash_entry(root, &mut digest, MarkerVersion::V1, special, &mut scratch)?;
+    hash_tree(
+        root,
+        &mut digest,
+        MarkerVersion::V1,
+        special,
+        integrity_workers(),
+    )?;
     Ok(format!("riftri-base-sha256-v1\n{}\n", hex_lower(digest.finalize())).into_bytes())
 }
 
@@ -76,14 +84,13 @@ fn marker_v1(root: &Path, special: SpecialEntries) -> io::Result<Vec<u8>> {
 /// what the ReFS cloner propagates.
 pub(crate) fn marker_v2(root: &Path) -> io::Result<Vec<u8>> {
     let mut digest = Sha256::new();
-    let mut scratch = HashScratch::new();
     digest.update(b"riftri-base-content-v2\0");
-    hash_entry(
+    hash_tree(
         root,
         &mut digest,
         MarkerVersion::V2,
         SpecialEntries::Refuse,
-        &mut scratch,
+        integrity_workers(),
     )?;
     Ok(format!("riftri-base-sha256-v2\n{}\n", hex_lower(digest.finalize())).into_bytes())
 }
@@ -102,10 +109,28 @@ enum SpecialEntries {
     Hash,
 }
 
-/// Operation-local buffers reused across every entry in one integrity walk.
-/// A representative base has thousands of files, so allocating the file and
-/// extended-attribute buffers per entry adds allocator work without adding any
-/// isolation: each read fully overwrites the relevant buffer before hashing.
+/// Where integrity input goes: the running digest itself, or the buffer a
+/// worker fills with one entry's input for the digest to take in walk order.
+trait IntegritySink {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl IntegritySink for Sha256 {
+    fn put(&mut self, bytes: &[u8]) {
+        self.update(bytes);
+    }
+}
+
+impl IntegritySink for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+/// Buffers reused across every entry one thread prepares. A representative
+/// base has thousands of files, so allocating the file and extended-attribute
+/// buffers per entry adds allocator work without adding any isolation: each
+/// read fully overwrites the relevant buffer before it is used.
 struct HashScratch {
     file_bytes: Vec<u8>,
     #[cfg(unix)]
@@ -139,21 +164,21 @@ pub(crate) fn hex_lower(bytes: impl AsRef<[u8]>) -> String {
     rendered
 }
 
-fn hash_native(value: &OsStr, digest: &mut Sha256) {
+fn hash_native(value: &OsStr, digest: &mut impl IntegritySink) {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
         let bytes = value.as_bytes();
-        digest.update((bytes.len() as u64).to_le_bytes());
-        digest.update(bytes);
+        digest.put(&(bytes.len() as u64).to_le_bytes());
+        digest.put(bytes);
     }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
         let units = value.encode_wide();
-        digest.update((units.clone().count() as u64).to_le_bytes());
+        digest.put(&(units.clone().count() as u64).to_le_bytes());
         for unit in units {
-            digest.update(unit.to_le_bytes());
+            digest.put(&unit.to_le_bytes());
         }
     }
 }
@@ -187,6 +212,68 @@ mod windows_tests {
         digest.finalize().to_vec()
     }
 
+    /// Read-only files, wide names, and files on both sides of the read-ahead
+    /// limit digest exactly as the sequential walk did.
+    #[test]
+    fn parallel_walk_matches_the_sequential_walk_on_windows() {
+        use super::{
+            MAX_INTEGRITY_WORKERS, MarkerVersion, PREREAD_LIMIT, SpecialEntries,
+            sequential_reference,
+        };
+        use std::fs;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        for directory in 0..6 {
+            let directory = root.join(format!("directory-{directory}"));
+            fs::create_dir_all(directory.join("nested")).unwrap();
+            for file in 0..64 {
+                fs::write(directory.join(format!("{file:02}")), file.to_string()).unwrap();
+            }
+        }
+        let limit = PREREAD_LIMIT as usize;
+        fs::write(root.join("at-limit"), vec![7; limit]).unwrap();
+        fs::write(root.join("past-limit"), vec![9; limit + 1]).unwrap();
+        fs::write(root.join("unicode-\u{3bb}"), b"native").unwrap();
+        let read_only = root.join("read-only");
+        fs::write(&read_only, b"locked").unwrap();
+        let mut permissions = fs::metadata(&read_only).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&read_only, permissions.clone()).unwrap();
+
+        for (prefix, version, special) in [
+            (
+                &b"riftri-base-content-v1\0"[..],
+                MarkerVersion::V1,
+                SpecialEntries::Refuse,
+            ),
+            (
+                &b"riftri-base-content-v1\0"[..],
+                MarkerVersion::V1,
+                SpecialEntries::Hash,
+            ),
+            (
+                &b"riftri-base-content-v2\0"[..],
+                MarkerVersion::V2,
+                SpecialEntries::Refuse,
+            ),
+        ] {
+            let expected = sequential_reference::digest(root, prefix, version, special).unwrap();
+            for workers in [1, MAX_INTEGRITY_WORKERS] {
+                assert_eq!(
+                    sequential_reference::parallel(root, prefix, version, special, workers)
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
+        // Let the temporary directory remove the file. This clears only
+        // Windows' read-only attribute; no Unix mode bits are involved.
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&read_only, permissions).unwrap();
+    }
+
     #[test]
     fn streamed_native_names_preserve_the_persisted_wide_layout() {
         let values = [
@@ -206,24 +293,24 @@ mod windows_tests {
 fn hash_v2_metadata(
     path: &Path,
     metadata: &fs::Metadata,
-    digest: &mut Sha256,
+    digest: &mut impl IntegritySink,
     scratch: &mut HashScratch,
 ) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        digest.update(metadata.mode().to_le_bytes());
+        digest.put(&metadata.mode().to_le_bytes());
         hash_xattrs(path, digest, scratch)?;
     }
     #[cfg(target_os = "macos")]
-    digest.update([u8::from(
+    digest.put(&[u8::from(
         riftri_storage::has_macos_acl(path).map_err(io::Error::other)?,
     )]);
     #[cfg(windows)]
     {
         let _ = path;
         let _ = scratch;
-        digest.update([u8::from(metadata.permissions().readonly())]);
+        digest.put(&[u8::from(metadata.permissions().readonly())]);
     }
     Ok(())
 }
@@ -232,7 +319,11 @@ fn hash_v2_metadata(
 /// in sorted-name order. The byte layout matches the forced-removal metadata
 /// snapshot so both features attest the same facts the same way.
 #[cfg(unix)]
-fn hash_xattrs(path: &Path, digest: &mut Sha256, scratch: &mut HashScratch) -> io::Result<()> {
+fn hash_xattrs(
+    path: &Path,
+    digest: &mut impl IntegritySink,
+    scratch: &mut HashScratch,
+) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
 
     scratch.xattr_names.clear();
@@ -242,7 +333,7 @@ fn hash_xattrs(path: &Path, digest: &mut Sha256, scratch: &mut HashScratch) -> i
     )
     .map_err(io::Error::from)?;
     let names = sorted_xattr_names(&scratch.xattr_names);
-    digest.update((names.len() as u64).to_le_bytes());
+    digest.put(&(names.len() as u64).to_le_bytes());
     for name in names {
         scratch.xattr_value.clear();
         rustix::fs::lgetxattr(
@@ -251,10 +342,10 @@ fn hash_xattrs(path: &Path, digest: &mut Sha256, scratch: &mut HashScratch) -> i
             rustix::buffer::spare_capacity(&mut scratch.xattr_value),
         )
         .map_err(io::Error::from)?;
-        digest.update((name.len() as u64).to_le_bytes());
-        digest.update(name);
-        digest.update((scratch.xattr_value.len() as u64).to_le_bytes());
-        digest.update(&scratch.xattr_value);
+        digest.put(&(name.len() as u64).to_le_bytes());
+        digest.put(name);
+        digest.put(&(scratch.xattr_value.len() as u64).to_le_bytes());
+        digest.put(&scratch.xattr_value);
     }
     Ok(())
 }
@@ -271,74 +362,335 @@ fn sorted_xattr_names(buffer: &[u8]) -> Vec<&[u8]> {
     names
 }
 
-fn hash_entry(
-    path: &Path,
-    digest: &mut Sha256,
+/// Threads that prepare entries ahead of the digest. Preparing an entry is
+/// almost all system calls and reads, which run in parallel; SHA-256 itself
+/// runs at gigabytes per second and stays on one thread, in walk order.
+const MAX_INTEGRITY_WORKERS: usize = 8;
+
+/// Entries prepared ahead of the one the digest is waiting for, at most.
+const PREPARED_AHEAD: usize = 256;
+
+/// Regular files up to this size are read by a worker ahead of the digest.
+/// The digest's own thread streams larger ones when their turn comes, so the
+/// file bytes held for prepared entries stay under `PREPARED_AHEAD` times this,
+/// 32 MiB. Under the v2 scheme each prepared entry also holds its extended
+/// attribute values, which the sequential walk read one value at a time.
+const PREREAD_LIMIT: u64 = 128 * 1024;
+
+fn integrity_workers() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_INTEGRITY_WORKERS)
+}
+
+/// One entry of the canonical walk: preorder, with siblings in the byte order
+/// of their native names. This is the order in which the digest takes them.
+struct WalkEntry {
+    path: PathBuf,
+    /// Hashed just before the entry itself; the root has no name.
+    name: Option<OsString>,
+    /// For an entry listed as a directory, its child count or the error that
+    /// listing it returned. `None` for anything listed as another type.
+    children: Option<io::Result<u64>>,
+}
+
+/// An entry the walk has listed but not yet visited.
+enum Pending {
+    Root {
+        path: PathBuf,
+        is_directory: bool,
+    },
+    /// Siblings share their directory's path, so a directory with a million
+    /// entries holds a million names rather than a million full paths.
+    Child {
+        parent: Arc<Path>,
+        name: OsString,
+        is_directory: bool,
+    },
+}
+
+/// Lists directories in digest order without reading any entry's metadata,
+/// so that workers can prepare entries while the digest consumes earlier ones.
+struct Walk {
+    /// Entries still to visit, the next one last.
+    pending: Vec<Pending>,
+}
+
+impl Walk {
+    fn new(root: &Path) -> io::Result<Self> {
+        let is_directory = fs::symlink_metadata(root)?.is_dir();
+        Ok(Self {
+            pending: vec![Pending::Root {
+                path: root.to_path_buf(),
+                is_directory,
+            }],
+        })
+    }
+
+    fn next_entry(&mut self) -> Option<WalkEntry> {
+        let (path, name, is_directory) = match self.pending.pop()? {
+            Pending::Root { path, is_directory } => (path, None, is_directory),
+            Pending::Child {
+                parent,
+                name,
+                is_directory,
+            } => (parent.join(&name), Some(name), is_directory),
+        };
+        let children = is_directory.then(|| self.list(&path));
+        Some(WalkEntry {
+            path,
+            name,
+            children,
+        })
+    }
+
+    fn list(&mut self, directory: &Path) -> io::Result<u64> {
+        let mut children = fs::read_dir(directory)?
+            .map(|entry| {
+                entry.map(|entry| {
+                    // A type the listing cannot report counts as a leaf. The
+                    // worker's own lstat then decides, and an entry that turns
+                    // out to be a directory is reported as changed.
+                    let is_directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                    (entry.file_name(), is_directory)
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        children.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let count = children.len() as u64;
+        let parent = Arc::<Path>::from(directory);
+        self.pending
+            .extend(
+                children
+                    .into_iter()
+                    .rev()
+                    .map(|(name, is_directory)| Pending::Child {
+                        parent: Arc::clone(&parent),
+                        name,
+                        is_directory,
+                    }),
+            );
+        Ok(count)
+    }
+}
+
+/// Everything the digest takes for one entry, in order, prepared off the
+/// digest's thread.
+struct EntryInput {
+    bytes: Vec<u8>,
+    /// A regular file larger than [`PREREAD_LIMIT`] and its length from
+    /// `lstat`: the digest streams its bytes itself, right after `bytes`.
+    streamed: Option<(PathBuf, u64)>,
+}
+
+/// The listing and `lstat` are two observations of one entry. When they
+/// disagree about whether it is a directory, the tree changed during the walk.
+fn changed_while_reading() -> io::Error {
+    io::Error::other(ChangedWhileReading)
+}
+
+fn entry_input(
+    entry: WalkEntry,
     version: MarkerVersion,
     special: SpecialEntries,
     scratch: &mut HashScratch,
-) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
+) -> io::Result<EntryInput> {
+    let WalkEntry {
+        path,
+        name,
+        children,
+    } = entry;
+    let mut bytes = Vec::new();
+    if let Some(name) = &name {
+        hash_native(name, &mut bytes);
+    }
+    let metadata = fs::symlink_metadata(&path)?;
     if version == MarkerVersion::V2 {
-        hash_v2_metadata(path, &metadata, digest, scratch)?;
+        hash_v2_metadata(&path, &metadata, &mut bytes, scratch)?;
     }
     if metadata.file_type().is_symlink() {
-        digest.update(b"link");
-        hash_native(fs::read_link(path)?.as_os_str(), digest);
-        return Ok(());
+        if children.is_some() {
+            return Err(changed_while_reading());
+        }
+        bytes.put(b"link");
+        hash_native(fs::read_link(&path)?.as_os_str(), &mut bytes);
+        return Ok(EntryInput {
+            bytes,
+            streamed: None,
+        });
     }
     if version == MarkerVersion::V1 {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            digest.update((metadata.permissions().mode() & 0o777).to_le_bytes());
+            bytes.put(&(metadata.permissions().mode() & 0o777).to_le_bytes());
         }
         #[cfg(windows)]
-        digest.update([u8::from(metadata.permissions().readonly())]);
+        bytes.put(&[u8::from(metadata.permissions().readonly())]);
     }
 
+    let mut streamed = None;
     if metadata.is_dir() {
-        digest.update(b"directory");
-        // Retain only native names while sorting; reuse one child path instead
-        // of keeping a full parent-prefixed path for every sibling.
-        let mut entries = fs::read_dir(path)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<io::Result<Vec<_>>>()?;
-        entries.sort_unstable();
-        digest.update((entries.len() as u64).to_le_bytes());
-        let mut child = path.to_path_buf();
-        for name in entries {
-            hash_native(&name, digest);
-            child.push(name);
-            hash_entry(&child, digest, version, special, scratch)?;
-            child.pop();
-        }
+        let Some(children) = children else {
+            return Err(changed_while_reading());
+        };
+        bytes.put(b"directory");
+        bytes.put(&children?.to_le_bytes());
+    } else if children.is_some() {
+        return Err(changed_while_reading());
     } else if metadata.is_file() {
-        digest.update(b"file");
-        digest.update(metadata.len().to_le_bytes());
-        hash_file_bytes(path, metadata.len(), digest, &mut scratch.file_bytes)?;
+        bytes.put(b"file");
+        bytes.put(&metadata.len().to_le_bytes());
+        if metadata.len() <= PREREAD_LIMIT {
+            hash_file_bytes(&path, metadata.len(), &mut bytes, &mut scratch.file_bytes)?;
+        } else {
+            streamed = Some((path, metadata.len()));
+        }
     } else if special == SpecialEntries::Hash {
-        digest.update(b"special");
+        bytes.put(b"special");
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            digest.update(metadata.mode().to_le_bytes());
-            digest.update(metadata.rdev().to_le_bytes());
+            bytes.put(&metadata.mode().to_le_bytes());
+            bytes.put(&metadata.rdev().to_le_bytes());
         }
     } else {
         return Err(io::Error::other("unsupported entry in immutable base"));
     }
+    Ok(EntryInput { bytes, streamed })
+}
+
+/// The walk with no worker threads: each entry is prepared, then taken.
+fn hash_inline(
+    walk: &mut Walk,
+    digest: &mut Sha256,
+    version: MarkerVersion,
+    special: SpecialEntries,
+    scratch: &mut HashScratch,
+) -> io::Result<()> {
+    while let Some(entry) = walk.next_entry() {
+        let input = entry_input(entry, version, special, scratch)?;
+        take_input(digest, input, &mut scratch.file_bytes)?;
+    }
     Ok(())
 }
 
+fn take_input(digest: &mut Sha256, input: EntryInput, buffer: &mut [u8]) -> io::Result<()> {
+    digest.update(&input.bytes);
+    if let Some((path, length)) = input.streamed {
+        hash_file_bytes(&path, length, digest, buffer)?;
+    }
+    Ok(())
+}
+
+/// Feed `root` to `digest` in walk order. Up to `workers` threads read entry
+/// metadata and file bytes ahead of the digest, which takes every prepared
+/// input in exactly the order and form a sequential walk would, so the marker
+/// is byte-for-byte the same. The first failure in walk order is returned.
+fn hash_tree(
+    root: &Path,
+    digest: &mut Sha256,
+    version: MarkerVersion,
+    special: SpecialEntries,
+    workers: usize,
+) -> io::Result<()> {
+    let mut walk = Walk::new(root)?;
+    let mut scratch = HashScratch::new();
+    if workers <= 1 {
+        return hash_inline(&mut walk, digest, version, special, &mut scratch);
+    }
+
+    let stop = AtomicBool::new(false);
+    let (job_sender, jobs) = mpsc::channel::<(usize, WalkEntry)>();
+    let jobs = Mutex::new(jobs);
+    let (result_sender, results) = mpsc::channel::<(usize, io::Result<EntryInput>)>();
+    // The queue's sender moves into the scope closure, so it closes when the
+    // closure ends, even by unwinding, and every worker can then exit.
+    std::thread::scope(|scope| {
+        let job_sender = job_sender;
+        let (jobs, stop) = (&jobs, &stop);
+        let mut spawned = 0_usize;
+        for _ in 0..workers {
+            let result_sender = result_sender.clone();
+            let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut scratch = HashScratch::new();
+                while !stop.load(Ordering::Acquire) {
+                    // Hold the queue only while receiving one entry.
+                    let Ok(Ok((index, entry))) = jobs.lock().map(|jobs| jobs.recv()) else {
+                        break;
+                    };
+                    // A panic must still answer for its entry: the digest
+                    // waits for entries in order and would otherwise wait
+                    // forever. The panic hook has already reported it.
+                    let input = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        entry_input(entry, version, special, &mut scratch)
+                    }));
+                    let panicked = input.is_err();
+                    let input = input
+                        .unwrap_or_else(|_| Err(io::Error::other("integrity worker panicked")));
+                    if result_sender.send((index, input)).is_err() || panicked {
+                        break;
+                    }
+                }
+            });
+            // A thread the system refuses only costs parallelism. With none at
+            // all, the digest prepares every entry itself, which feeds it the
+            // same input in the same order.
+            if worker.is_err() {
+                break;
+            }
+            spawned += 1;
+        }
+        drop(result_sender);
+        if spawned == 0 {
+            return hash_inline(&mut walk, digest, version, special, &mut scratch);
+        }
+
+        let mut prepared = BTreeMap::new();
+        let (mut sent, mut taken) = (0_usize, 0_usize);
+        let mut listing = true;
+        let outcome = 'digest: loop {
+            while listing && sent < taken + PREPARED_AHEAD {
+                let Some(entry) = walk.next_entry() else {
+                    listing = false;
+                    break;
+                };
+                if job_sender.send((sent, entry)).is_err() {
+                    break 'digest Err(io::Error::other("integrity workers stopped"));
+                }
+                sent += 1;
+            }
+            if taken == sent {
+                break Ok(());
+            }
+            let Ok((index, input)) = results.recv() else {
+                break Err(io::Error::other("integrity workers stopped"));
+            };
+            prepared.insert(index, input);
+            while let Some(input) = prepared.remove(&taken) {
+                taken += 1;
+                if let Err(error) =
+                    input.and_then(|input| take_input(digest, input, &mut scratch.file_bytes))
+                {
+                    break 'digest Err(error);
+                }
+            }
+        };
+        // Workers finish at most the entry each holds, then see the stop flag
+        // or the closed queue. The scope joins them before returning.
+        stop.store(true, Ordering::Release);
+        drop(job_sender);
+        outcome
+    })
+}
+
 /// Hash a regular file's bytes. The caller owns one heap buffer for the whole
-/// operation because `hash_entry` recurses once per directory level: a 64 KiB
-/// stack buffer in every frame overflowed the stack a few hundred levels deep.
+/// operation instead of reserving 64 KiB of stack per call.
 #[inline(never)]
 fn hash_file_bytes(
     path: &Path,
     expected_length: u64,
-    digest: &mut Sha256,
+    digest: &mut impl IntegritySink,
     buffer: &mut [u8],
 ) -> io::Result<()> {
     let mut file = open_regular(path)?;
@@ -348,7 +700,7 @@ fn hash_file_bytes(
 fn hash_reader_bytes(
     file: &mut impl Read,
     expected_length: u64,
-    digest: &mut Sha256,
+    digest: &mut impl IntegritySink,
     buffer: &mut [u8],
 ) -> io::Result<()> {
     let mut length = 0;
@@ -365,7 +717,7 @@ fn hash_reader_bytes(
             return Err(io::Error::other(ChangedWhileReading));
         }
         length += count as u64;
-        digest.update(&buffer[..count]);
+        digest.put(&buffer[..count]);
     }
     if length != expected_length {
         return Err(io::Error::other(ChangedWhileReading));
@@ -386,6 +738,98 @@ impl std::fmt::Display for ChangedWhileReading {
 }
 
 impl std::error::Error for ChangedWhileReading {}
+
+/// The sequential, recursive walk the parallel one replaced, kept verbatim as
+/// the oracle: every marker must stay byte-for-byte what it computed, because
+/// completion markers and removal snapshots on disk were written by it.
+#[cfg(test)]
+mod sequential_reference {
+    use super::*;
+
+    pub(super) fn digest(
+        root: &Path,
+        prefix: &[u8],
+        version: MarkerVersion,
+        special: SpecialEntries,
+    ) -> io::Result<Vec<u8>> {
+        let mut digest = Sha256::new();
+        digest.update(prefix);
+        hash_entry(root, &mut digest, version, special, &mut HashScratch::new())?;
+        Ok(digest.finalize().to_vec())
+    }
+
+    pub(super) fn hash_entry(
+        path: &Path,
+        digest: &mut Sha256,
+        version: MarkerVersion,
+        special: SpecialEntries,
+        scratch: &mut HashScratch,
+    ) -> io::Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
+        if version == MarkerVersion::V2 {
+            hash_v2_metadata(path, &metadata, digest, scratch)?;
+        }
+        if metadata.file_type().is_symlink() {
+            digest.update(b"link");
+            hash_native(fs::read_link(path)?.as_os_str(), digest);
+            return Ok(());
+        }
+        if version == MarkerVersion::V1 {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                digest.update((metadata.permissions().mode() & 0o777).to_le_bytes());
+            }
+            #[cfg(windows)]
+            digest.update([u8::from(metadata.permissions().readonly())]);
+        }
+
+        if metadata.is_dir() {
+            digest.update(b"directory");
+            let mut entries = fs::read_dir(path)?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            entries.sort_unstable();
+            digest.update((entries.len() as u64).to_le_bytes());
+            let mut child = path.to_path_buf();
+            for name in entries {
+                hash_native(&name, digest);
+                child.push(name);
+                hash_entry(&child, digest, version, special, scratch)?;
+                child.pop();
+            }
+        } else if metadata.is_file() {
+            digest.update(b"file");
+            digest.update(metadata.len().to_le_bytes());
+            hash_file_bytes(path, metadata.len(), digest, &mut scratch.file_bytes)?;
+        } else if special == SpecialEntries::Hash {
+            digest.update(b"special");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                digest.update(metadata.mode().to_le_bytes());
+                digest.update(metadata.rdev().to_le_bytes());
+            }
+        } else {
+            return Err(io::Error::other("unsupported entry in immutable base"));
+        }
+        Ok(())
+    }
+
+    /// The parallel walk's digest with an explicit worker count.
+    pub(super) fn parallel(
+        root: &Path,
+        prefix: &[u8],
+        version: MarkerVersion,
+        special: SpecialEntries,
+        workers: usize,
+    ) -> io::Result<Vec<u8>> {
+        let mut digest = Sha256::new();
+        digest.update(prefix);
+        hash_tree(root, &mut digest, version, special, workers)?;
+        Ok(digest.finalize().to_vec())
+    }
+}
 
 #[cfg(test)]
 #[path = "bounded_integrity_tests.rs"]
@@ -412,7 +856,14 @@ mod tests {
         ) {
             let metadata = fs::symlink_metadata(path).unwrap();
             if !metadata.is_dir() {
-                hash_entry(path, digest, version, SpecialEntries::Hash, scratch).unwrap();
+                super::sequential_reference::hash_entry(
+                    path,
+                    digest,
+                    version,
+                    SpecialEntries::Hash,
+                    scratch,
+                )
+                .unwrap();
                 return;
             }
             if version == MarkerVersion::V2 {
@@ -457,15 +908,312 @@ mod tests {
             let mut actual = Sha256::new();
             let mut scratch = HashScratch::new();
             legacy(fixture.path(), &mut expected, version, &mut scratch);
-            hash_entry(
+            hash_tree(
                 fixture.path(),
                 &mut actual,
                 version,
                 SpecialEntries::Hash,
-                &mut scratch,
+                integrity_workers(),
             )
             .unwrap();
             assert_eq!(actual.finalize(), expected.finalize());
+        }
+    }
+
+    const SCHEMES: [(&[u8], MarkerVersion, SpecialEntries); 3] = [
+        (
+            b"riftri-base-content-v1\0",
+            MarkerVersion::V1,
+            SpecialEntries::Refuse,
+        ),
+        (
+            b"riftri-base-content-v1\0",
+            MarkerVersion::V1,
+            SpecialEntries::Hash,
+        ),
+        (
+            b"riftri-base-content-v2\0",
+            MarkerVersion::V2,
+            SpecialEntries::Refuse,
+        ),
+    ];
+
+    fn assert_matches_sequential_walk(root: &Path) {
+        for (prefix, version, special) in SCHEMES {
+            let expected = sequential_reference::digest(root, prefix, version, special)
+                .expect("sequential digest");
+            for workers in [1, 2, 3, MAX_INTEGRITY_WORKERS] {
+                assert_eq!(
+                    sequential_reference::parallel(root, prefix, version, special, workers)
+                        .expect("parallel digest"),
+                    expected,
+                    "{workers} workers diverged from the sequential walk"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_walk_feeds_the_digest_exactly_what_the_sequential_walk_did() {
+        #[cfg(target_os = "macos")]
+        const ATTRIBUTE: &str = "com.riftri.parallel-walk-test";
+        #[cfg(not(target_os = "macos"))]
+        const ATTRIBUTE: &str = "user.riftri.parallel-walk-test";
+
+        let fixture = tempfile::tempdir().expect("fixture");
+        let root = fixture.path();
+        // More entries than are ever prepared ahead, spread over directories,
+        // so the bounded window refills many times and siblings interleave.
+        for directory in 0..12 {
+            let directory = root.join(format!("directory-{directory:02}"));
+            fs::create_dir_all(directory.join("nested/deeper")).unwrap();
+            for file in (0..48).rev() {
+                fs::write(directory.join(format!("{file:02}")), file.to_string()).unwrap();
+            }
+            fs::write(directory.join("nested/deeper/leaf"), b"leaf").unwrap();
+        }
+        // Files on both sides of the read-ahead limit, including empty.
+        let limit = PREREAD_LIMIT as usize;
+        for (name, length) in [
+            ("empty", 0),
+            ("at-limit", limit),
+            ("past-limit", limit + 1),
+            ("large", 3 * limit + 17),
+        ] {
+            let bytes = (0..length)
+                .map(|index| (index % 251) as u8)
+                .collect::<Vec<_>>();
+            fs::write(root.join(name), bytes).unwrap();
+        }
+        fs::create_dir(root.join("empty-directory")).unwrap();
+        fs::write(root.join("tool"), b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(root.join("tool"), fs::Permissions::from_mode(0o4755)).unwrap();
+        symlink("tool", root.join("link-to-file")).unwrap();
+        symlink("directory-00", root.join("link-to-directory")).unwrap();
+        symlink("absent", root.join("dangling")).unwrap();
+        fs::write(root.join("unicode-\u{3bb}"), b"native").unwrap();
+        #[cfg(target_os = "linux")]
+        fs::write(
+            root.join(std::ffi::OsString::from_vec(b"raw-\xff".to_vec())),
+            b"native",
+        )
+        .unwrap();
+        for path in [root.join("tool"), root.join("directory-03")] {
+            rustix::fs::setxattr(&path, ATTRIBUTE, b"value", rustix::fs::XattrFlags::empty())
+                .expect("set xattr");
+        }
+
+        assert_matches_sequential_walk(root);
+    }
+
+    /// A tree whose v1 digest depends only on what this function writes:
+    /// every mode is set explicitly, so the umask cannot leak in. It spans
+    /// more entries than the walk prepares ahead and a file the digest
+    /// streams itself.
+    fn golden_tree(root: &Path) {
+        let file = |relative: &str, bytes: &[u8], mode: u32| {
+            let path = root.join(relative);
+            fs::write(&path, bytes).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for directory in ["bin", "many", "z dir/nested"] {
+            fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        file("a.txt", b"alpha\n", 0o644);
+        file("bin/run.sh", b"#!/bin/sh\nexit 0\n", 0o755);
+        file("caf\u{e9}.txt", "caf\u{e9}\n".as_bytes(), 0o600);
+        file("empty", b"", 0o644);
+        file("z dir/nested/deep.txt", b"deep\n", 0o444);
+        let large = (0..200 * 1024_u32)
+            .map(|index| (index % 251) as u8)
+            .collect::<Vec<_>>();
+        file("z dir/large.bin", &large, 0o640);
+        for index in 0..300 {
+            file(
+                &format!("many/f{index:03}"),
+                index.to_string().as_bytes(),
+                0o644,
+            );
+        }
+        symlink("a.txt", root.join("link")).unwrap();
+        symlink("../missing", root.join("z dir/dangling")).unwrap();
+        for directory in ["", "bin", "many", "z dir", "z dir/nested"] {
+            fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// The v1 markers of [`golden_tree`], recorded by the sequential walk this
+    /// one replaced. Persisted markers compose these bytes, so they must never
+    /// change.
+    const GOLDEN_V1: &str = "f13a01a5f21549c937ac8279f77b77c3244d2f8aefd82bed04cb3539a0f908a2";
+    const GOLDEN_V1_WITH_FIFO: &str =
+        "c067765f19248367ec606382ad2151dbbae0331ddba86daa735cfc7d54a00c75";
+
+    #[test]
+    fn markers_keep_the_values_the_sequential_walk_recorded() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let root = fixture.path();
+        golden_tree(root);
+        let text = |marker: io::Result<Vec<u8>>| String::from_utf8(marker.unwrap()).unwrap();
+        let expected = format!("riftri-base-sha256-v1\n{GOLDEN_V1}\n");
+        assert_eq!(text(marker(root)), expected);
+        assert_eq!(text(worktree_marker(root)), expected);
+        for workers in [1, 2, 3, MAX_INTEGRITY_WORKERS] {
+            for special in [SpecialEntries::Refuse, SpecialEntries::Hash] {
+                let digest = sequential_reference::parallel(
+                    root,
+                    b"riftri-base-content-v1\0",
+                    MarkerVersion::V1,
+                    special,
+                    workers,
+                )
+                .unwrap();
+                assert_eq!(hex_lower(digest), GOLDEN_V1, "{workers} workers");
+            }
+        }
+
+        let fifo = root.join("z dir/fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("run mkfifo")
+                .success()
+        );
+        fs::set_permissions(&fifo, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            text(worktree_marker(root)),
+            format!("riftri-base-sha256-v1\n{GOLDEN_V1_WITH_FIFO}\n")
+        );
+        for workers in [1, 2, 3, MAX_INTEGRITY_WORKERS] {
+            assert_eq!(
+                hex_lower(worktree_marker_digest_with(root, workers)),
+                GOLDEN_V1_WITH_FIFO,
+                "{workers} workers"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_walk_matches_the_sequential_walk_for_a_root_that_is_not_a_directory() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let file = fixture.path().join("file");
+        fs::write(&file, b"contents").unwrap();
+        let link = fixture.path().join("link");
+        symlink("file", &link).unwrap();
+        let fifo = fixture.path().join("fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("run mkfifo")
+                .success()
+        );
+        assert_matches_sequential_walk(&file);
+        assert_matches_sequential_walk(&link);
+        let expected = sequential_reference::digest(
+            &fifo,
+            b"riftri-base-content-v1\0",
+            MarkerVersion::V1,
+            SpecialEntries::Hash,
+        )
+        .unwrap();
+        assert_eq!(worktree_marker_digest(&fifo), expected);
+    }
+
+    fn worktree_marker_digest(root: &Path) -> Vec<u8> {
+        worktree_marker_digest_with(root, MAX_INTEGRITY_WORKERS)
+    }
+
+    fn worktree_marker_digest_with(root: &Path, workers: usize) -> Vec<u8> {
+        sequential_reference::parallel(
+            root,
+            b"riftri-base-content-v1\0",
+            MarkerVersion::V1,
+            SpecialEntries::Hash,
+            workers,
+        )
+        .unwrap()
+    }
+
+    /// A worktree marker hashes a FIFO; a base marker stops at the first
+    /// unsupported entry in walk order even with many entries prepared after
+    /// it, and reports the same refusal the sequential walk did.
+    #[test]
+    fn parallel_walk_reports_the_first_failure_in_walk_order() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let root = fixture.path();
+        fs::create_dir(root.join("a")).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(root.join("a/socket-stand-in"))
+                .status()
+                .expect("run mkfifo")
+                .success()
+        );
+        fs::create_dir(root.join("b")).unwrap();
+        for file in 0..(2 * PREPARED_AHEAD) {
+            fs::write(root.join(format!("b/{file:04}")), b"after").unwrap();
+        }
+        let expected = sequential_reference::digest(
+            root,
+            b"riftri-base-content-v1\0",
+            MarkerVersion::V1,
+            SpecialEntries::Hash,
+        )
+        .unwrap();
+        assert_eq!(worktree_marker_digest(root), expected);
+        for workers in [1, MAX_INTEGRITY_WORKERS] {
+            for version in [MarkerVersion::V1, MarkerVersion::V2] {
+                let error = hash_tree(
+                    root,
+                    &mut Sha256::new(),
+                    version,
+                    SpecialEntries::Refuse,
+                    workers,
+                )
+                .expect_err("a FIFO was accepted in an immutable base");
+                assert_eq!(error.to_string(), "unsupported entry in immutable base");
+            }
+        }
+    }
+
+    /// The listing and `lstat` observe each entry separately. If they disagree
+    /// about whether it is a directory, the tree changed during the walk, which
+    /// live-worktree callers must be able to tell from an I/O failure.
+    #[test]
+    fn listing_and_lstat_disagreement_is_a_change_during_the_walk() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let file = fixture.path().join("file");
+        fs::write(&file, b"contents").unwrap();
+        let directory = fixture.path().join("directory");
+        fs::create_dir(&directory).unwrap();
+        let link = fixture.path().join("link");
+        symlink("directory", &link).unwrap();
+        for (path, listed_as_directory) in [(&file, true), (&link, true), (&directory, false)] {
+            for version in [MarkerVersion::V1, MarkerVersion::V2] {
+                let entry = WalkEntry {
+                    path: path.clone(),
+                    name: Some("entry".into()),
+                    children: listed_as_directory.then_some(Ok(0)),
+                };
+                let error = match entry_input(
+                    entry,
+                    version,
+                    SpecialEntries::Refuse,
+                    &mut HashScratch::new(),
+                ) {
+                    Ok(_) => panic!("{} was accepted as listed", path.display()),
+                    Err(error) => error,
+                };
+                assert!(
+                    error
+                        .get_ref()
+                        .is_some_and(|inner| inner.is::<ChangedWhileReading>()),
+                    "{}: {error}",
+                    path.display()
+                );
+            }
         }
     }
 

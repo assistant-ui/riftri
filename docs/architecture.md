@@ -647,6 +647,17 @@ miss after that ownership gap acquires exclusivity again and repeats the full
 revalidation before rebuilding, so collection and legacy-marker migration keep
 the same fail-closed behavior.
 
+The integrity digest is one SHA-256 over a fixed preorder walk, with siblings
+in the byte order of their native names. One thread lists directories and feeds
+the digest. Up to eight workers read each entry's metadata, extended
+attributes, ACL presence, and file bytes ahead of it, at most 256 entries
+ahead. The digest thread streams files over 128 KiB itself, so buffered bytes
+stay bounded. Inputs reach the digest in walk order, so every marker is
+byte-for-byte what the earlier sequential walk produced, and existing completion
+markers and removal snapshots keep verifying. The first failure in walk order is
+the one reported. A listing and an `lstat` that disagree about whether an entry
+is a directory count as a change during the walk, as a length change does.
+
 Native `clonefile` is used for every regular file in an APFS view. An error is
 returned if APFS cannot clone; there is no byte-copy path. Directory structure,
 symlinks, and executable modes are preserved. The base is made read-only and the
