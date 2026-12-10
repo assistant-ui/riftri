@@ -17,8 +17,9 @@ use sha2::{Digest, Sha256};
 use tempfile::tempdir;
 
 use super::{
-    ChangedWhileReading, MARKER_V1_PREFIX, MARKER_V2_PREFIX, hash_file_bytes, hex_lower, marker,
-    marker_v2, open_regular, sorted_xattr_names, worktree_marker,
+    ChangedWhileReading, MARKER_V1_PREFIX, MARKER_V2_PREFIX, MAX_INTEGRITY_WORKERS, MarkerVersion,
+    SpecialEntries, hash_file_bytes, hex_lower, marker, marker_v2, open_regular,
+    sequential_reference, sorted_xattr_names, worktree_marker,
 };
 
 /// Each case writes two or three small trees and hashes them three ways.
@@ -287,6 +288,43 @@ fn markers_depend_only_on_the_tree(tc: TestCase) {
             digest[..64]
                 .iter()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        );
+    }
+}
+
+/// However many workers prepare entries, every scheme digests a tree exactly
+/// as the sequential walk that wrote the markers already on disk did.
+#[hegel::test(test_cases = TREE_CASES)]
+fn markers_match_the_sequential_walk(tc: TestCase) {
+    let tree = tree(&tc);
+    let fixture = materialize(&tree, tc.draw(gs::booleans()));
+    let workers = tc.draw(
+        gs::integers::<usize>()
+            .min_value(1)
+            .max_value(MAX_INTEGRITY_WORKERS),
+    );
+    for (prefix, version, special) in [
+        (
+            &b"riftri-base-content-v1\0"[..],
+            MarkerVersion::V1,
+            SpecialEntries::Refuse,
+        ),
+        (
+            &b"riftri-base-content-v1\0"[..],
+            MarkerVersion::V1,
+            SpecialEntries::Hash,
+        ),
+        (
+            &b"riftri-base-content-v2\0"[..],
+            MarkerVersion::V2,
+            SpecialEntries::Refuse,
+        ),
+    ] {
+        assert_eq!(
+            sequential_reference::parallel(fixture.path(), prefix, version, special, workers)
+                .expect("parallel digest"),
+            sequential_reference::digest(fixture.path(), prefix, version, special)
+                .expect("sequential digest"),
         );
     }
 }
