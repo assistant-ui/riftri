@@ -129,6 +129,12 @@ Two suppression rules keep machine-readable streams intact:
 stderr, so `riftri worktree add … --json 2>log` still yields exactly one
 valid JSON document on stdout.
 
+Progress, error text, failure receipts, and the Git shim's notices are written
+to stderr on a best-effort basis. If nothing is reading stderr any more (a
+harness closed the pipe, or `2>&1 | head` stopped early), the lines are dropped
+and the command still finishes. Its exit code is the one it would have had, so a
+closed stderr never stops an add midway or turns a result into a crash.
+
 ## Destructive commands
 
 `riftri gc --apply` and `riftri worktree remove --force` ask for confirmation

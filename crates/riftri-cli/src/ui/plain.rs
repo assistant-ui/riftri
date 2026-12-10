@@ -32,9 +32,9 @@ pub(crate) fn progress(message: String) {
     // Match the rich build: sanitize control characters only on an interactive
     // terminal, leaving piped/redirected stderr byte-for-byte faithful.
     if io::stderr().is_terminal() {
-        eprintln!("riftri: {}", safe(&message));
+        super::print_stderr(format_args!("riftri: {}", safe(&message)));
     } else {
-        eprintln!("riftri: {message}");
+        super::print_stderr(format_args!("riftri: {message}"));
     }
 }
 
@@ -77,9 +77,9 @@ fn commit_stdout(result: io::Result<()>) {
 
 pub(crate) fn print_error(message: &str) {
     if io::stderr().is_terminal() {
-        eprintln!("{}", safe(message));
+        super::print_stderr(format_args!("{}", safe(message)));
     } else {
-        eprintln!("{message}");
+        super::print_stderr(format_args!("{message}"));
     }
 }
 

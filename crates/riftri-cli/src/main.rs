@@ -20,6 +20,12 @@ macro_rules! machineln {
     ($($arg:tt)*) => { ui::print_machine(format_args!($($arg)*)) };
 }
 
+// Diagnostics, receipts, and shim notices on stderr. A reader that went away
+// must not abort the command or replace its exit code; see `ui::print_stderr`.
+macro_rules! stderrln {
+    ($($arg:tt)*) => { ui::print_stderr(format_args!($($arg)*)) };
+}
+
 const CLI_EXAMPLES: &str = "\
 Examples:
   riftri setup                             Create a worktree, then choose an agent
@@ -796,7 +802,7 @@ fn main() -> Result<()> {
         // Parsing failed, so the flag is detected from the raw arguments rather
         // than the parsed struct.
         Err(error) if json_errors_flag && error.use_stderr() => {
-            eprintln!("{}", serde_json::to_string(&usage_receipt(&error))?);
+            stderrln!("{}", serde_json::to_string(&usage_receipt(&error))?);
             // Match clap's usage-error exit code so automation can still tell a
             // usage error apart from an operational command failure (exit 1).
             std::process::exit(2);
@@ -831,7 +837,7 @@ fn main() -> Result<()> {
         Err(error) => {
             ui::pause_progress();
             if json_errors {
-                eprintln!(
+                stderrln!(
                     "{}",
                     serde_json::to_string(&failure_receipt(operation, &error, &context))?
                 );
@@ -2183,7 +2189,7 @@ fn run_git_shim() -> Result<i32> {
         riftri_core::GitProxyOutcome::Passthrough(status) => Ok(status),
         riftri_core::GitProxyOutcome::OptimizedAdd { result, quiet } => {
             if !quiet {
-                eprintln!(
+                stderrln!(
                     "Riftri created an optimized {} worktree at {} ({})",
                     result.backend.display_name(),
                     result.destination.display(),
@@ -2197,21 +2203,21 @@ fn run_git_shim() -> Result<i32> {
             Ok(0)
         }
         riftri_core::GitProxyOutcome::OptimizedRemove(result) => {
-            eprintln!(
+            stderrln!(
                 "Riftri safely removed worktree at {} (base retained)",
                 result.destination.display()
             );
             Ok(0)
         }
         riftri_core::GitProxyOutcome::OptimizedMove(result) => {
-            eprintln!(
+            stderrln!(
                 "Riftri moved managed Riftri worktree to {}",
                 result.destination.display()
             );
             Ok(0)
         }
         riftri_core::GitProxyOutcome::OptimizedPrune(_) => {
-            eprintln!("Riftri pruned stale Git worktree metadata");
+            stderrln!("Riftri pruned stale Git worktree metadata");
             Ok(0)
         }
     }
