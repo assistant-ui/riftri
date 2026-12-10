@@ -14,6 +14,13 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   cached APFS add fell from a 0.346 s to a 0.139 s median over eight
   interleaved pairs. The whole add takes about 4 s, most of it Git's index
   refresh, which is unchanged.
+- Before an add records its intent, the check for tree paths that differ only
+  in ASCII case hashes each folded prefix instead of ordering it as a path, and
+  skips the prefixes a path shares with the one before it. On 100,000 generated
+  paths in a release build, the check fell from a 1.7 s to a 0.22 s median.
+  On a 9,394-file assistant-ui tree, the step of a cached APFS add that runs it
+  fell from a 0.52 s to a 0.43 s median over 12 interleaved pairs. The same
+  trees are flagged for the destination probe as before.
 
 ### Fixed
 

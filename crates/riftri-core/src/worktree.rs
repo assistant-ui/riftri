@@ -5,11 +5,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 #[cfg(unix)]
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(target_os = "windows")]
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStrExt;
 #[cfg(target_os = "windows")]
 use std::os::windows::fs::OpenOptionsExt;
 
@@ -6102,33 +6102,55 @@ fn needs_destination_path_probe(paths: &[PathBuf]) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn has_ascii_case_alias(paths: &[PathBuf]) -> bool {
-    let mut seen = BTreeMap::new();
+    // Each ASCII-folded prefix maps to the first spelling seen. Keys are
+    // hashed as native bytes: ordering them as paths re-parsed components on
+    // every comparison, which took seconds before an add on a large tree.
+    let mut seen = HashMap::<OsString, OsString>::new();
+    let mut prefix = PathBuf::new();
+    let mut folded = OsString::new();
+    let mut previous: Option<&Path> = None;
     for path in paths {
-        let mut prefix = PathBuf::new();
-        for component in path.components() {
+        // A prefix spelled exactly as one of the previous path's has already
+        // been checked. Git lists a tree's paths in order, so most are.
+        let checked = previous.map_or(0, |previous| {
+            previous
+                .components()
+                .zip(path.components())
+                .take_while(|(left, right)| left == right)
+                .count()
+        });
+        prefix.as_mut_os_string().clear();
+        for (index, component) in path.components().enumerate() {
             let Component::Normal(name) = component else {
                 continue;
             };
             prefix.push(name);
-            let folded = ascii_lowercase_path(&prefix);
-            match seen.entry(folded) {
-                std::collections::btree_map::Entry::Occupied(previous) => {
-                    if previous.get() != &prefix {
-                        return true;
-                    }
-                }
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    // Shared directory prefixes need only one owned spelling.
-                    entry.insert(prefix.clone());
+            if index < checked {
+                continue;
+            }
+            folded.clear();
+            folded.push(prefix.as_os_str());
+            folded.make_ascii_lowercase();
+            match seen.get(&folded) {
+                Some(spelling) if spelling.as_os_str() != prefix.as_os_str() => return true,
+                Some(_) => {}
+                // Shared directory prefixes need only one owned spelling.
+                None => {
+                    seen.insert(folded.clone(), prefix.as_os_str().to_owned());
                 }
             }
         }
+        previous = Some(path);
     }
     false
 }
 
-#[cfg(unix)]
+/// The fold [`has_ascii_case_alias`] applies, kept as the independent
+/// reference its tests compare against.
+#[cfg(all(test, unix))]
 fn ascii_lowercase_path(path: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+
     PathBuf::from(OsString::from_vec(
         path.as_os_str()
             .as_bytes()
@@ -6138,8 +6160,10 @@ fn ascii_lowercase_path(path: &Path) -> PathBuf {
     ))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(test, target_os = "windows"))]
 fn ascii_lowercase_path(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+
     PathBuf::from(OsString::from_wide(
         &path
             .as_os_str()
@@ -17857,6 +17881,64 @@ mod tests {
             PathBuf::from(OsString::from_vec(b"\xff-Case".to_vec())),
             PathBuf::from(OsString::from_vec(b"\xff-case".to_vec())),
         ]));
+    }
+
+    /// Each path skips the prefixes it shares with the path before it. An
+    /// alias must still be found right after a shared prefix, and against a
+    /// path two or more entries back.
+    #[test]
+    fn ascii_case_alias_scan_checks_prefixes_after_shared_ones() {
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert!(has_ascii_case_alias(&paths(&[
+            "src/lib/Util.rs",
+            "src/lib/util.rs"
+        ])));
+        assert!(has_ascii_case_alias(&paths(&["A/x", "b/y", "a/z"])));
+        assert!(has_ascii_case_alias(&paths(&["a/B/x", "a/B/y", "a/b/z"])));
+        assert!(!has_ascii_case_alias(&paths(&[
+            "a/B/x", "a/B/y", "a/B/z", "a/B/x"
+        ])));
+        assert!(!has_ascii_case_alias(&paths(&[
+            "src/lib/util.rs",
+            "src/lib/util.rs"
+        ])));
+    }
+
+    /// Repeatable microbenchmark for the case-alias scan an add runs over
+    /// every tree path before recording its intent. Threshold-free, like the
+    /// integrity benchmark: compare alternating release builds instead.
+    #[test]
+    #[ignore = "manual release-mode case-alias scan benchmark"]
+    fn reports_ascii_case_alias_scan_latency() {
+        const PACKAGES: usize = 100;
+        const DIRECTORIES: usize = 50;
+        const FILES: usize = 20;
+        const ROUNDS: usize = 5;
+
+        let mut paths = Vec::with_capacity(PACKAGES * DIRECTORIES * FILES);
+        for package in 0..PACKAGES {
+            for directory in 0..DIRECTORIES {
+                for file in 0..FILES {
+                    paths.push(PathBuf::from(format!(
+                        "packages/package-{package:03}/src/directory-{directory:02}/file-{file:02}.ts"
+                    )));
+                }
+            }
+        }
+        paths.sort();
+        let mut samples = Vec::with_capacity(ROUNDS);
+        for _ in 0..ROUNDS {
+            let started = std::time::Instant::now();
+            assert!(!has_ascii_case_alias(&paths));
+            samples.push(started.elapsed().as_micros());
+        }
+        let mut sorted = samples.clone();
+        sorted.sort_unstable();
+        println!(
+            "RIFTRI_CASE_ALIAS_BENCHMARK paths={} median_microseconds={} samples_microseconds={samples:?}",
+            paths.len(),
+            sorted[ROUNDS / 2],
+        );
     }
 
     /// Whether the volume holding `directory` distinguishes two paths that
