@@ -18141,7 +18141,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn external_diff_and_merge_drivers_do_not_block_compatibility() {
-
         let fixture = tempdir().expect("fixture");
         let repository = fixture.path().join("repository");
         fs::create_dir(&repository).expect("repository");
