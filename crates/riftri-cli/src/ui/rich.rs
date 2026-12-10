@@ -186,9 +186,9 @@ pub(crate) fn progress(message: String) {
         // Sanitize control characters on an interactive terminal even when the
         // animated renderer is off, leaving redirected stderr byte-for-byte
         // faithful. Matches the plain build's per-stream gating.
-        eprintln!("riftri: {}", safe(&message));
+        super::print_stderr(format_args!("riftri: {}", safe(&message)));
     } else {
-        eprintln!("riftri: {message}");
+        super::print_stderr(format_args!("riftri: {message}"));
     }
 }
 

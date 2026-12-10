@@ -7,6 +7,11 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- A command whose stderr reader has gone away, as with `2>&1 | head` or a
+  harness that closed the pipe, now finishes and keeps its own exit code.
+  Before, the first progress or error line panicked with exit code 101: an add
+  stopped after recording its intent and needed `riftri repair`, and the Git
+  shim reported 101 for a worktree it had already created.
 - Named `diff` and `merge` drivers, in the tree or in global and system
   attributes, no longer block an optimized add. This includes the `diff=objc`
   and `diff=swift` system attributes Apple's Command Line Tools Git ships,
