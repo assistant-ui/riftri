@@ -18141,7 +18141,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn external_diff_and_merge_drivers_do_not_block_compatibility() {
-        use std::os::unix::fs::PermissionsExt;
 
         let fixture = tempdir().expect("fixture");
         let repository = fixture.path().join("repository");
@@ -18176,13 +18175,25 @@ mod tests {
             let home = tempdir().expect("config home");
             fs::create_dir(home.path().join("git")).expect("git config directory");
             fs::write(home.path().join("git/attributes"), contents).expect("global attributes");
-            let stand_in = home.path().join("git-stand-in");
+            // A sibling test that forks while this process holds the stand-in
+            // open for writing keeps a writable descriptor until its child
+            // execs, and Linux refuses to run the stand-in meanwhile
+            // (ETXTBSY). `install` writes it in a child of its own, so no
+            // descriptor to the executable ever exists in this process.
+            let script = home.path().join("git-stand-in.sh");
             fs::write(
-                &stand_in,
+                &script,
                 "#!/bin/sh\nexport XDG_CONFIG_HOME=\"${0%/*}\"\nexec git \"$@\"\n",
             )
-            .expect("write stand-in");
-            fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("chmod");
+            .expect("write stand-in script");
+            let stand_in = home.path().join("git-stand-in");
+            let installed = Command::new("install")
+                .args(["-m", "755"])
+                .arg(&script)
+                .arg(&stand_in)
+                .status()
+                .expect("run install");
+            assert!(installed.success(), "install the Git stand-in");
             let git = Git::new(&stand_in);
             let common_git_dir = git
                 .inspect_repository(&repository)
