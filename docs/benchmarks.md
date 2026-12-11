@@ -323,6 +323,19 @@ deliberately skewed fixture tests queue balancing; it is not representative of
 every repository. Keep the worker cap, traversal checks, and first-error order
 unchanged when comparing scheduling strategies.
 
+To compare base and view walks in one `status` on Unix/native COW volumes:
+
+```sh
+node docs/benchmarks/accounting-bases.mjs /path/to/before /path/to/after \
+  /path/to/new-output-directory 20000 1 8
+```
+
+This commits 20,000 tracked files, so the immutable base is as large as each
+view, creates one real view (up to eight), and alternates eight complete
+`status --json` pairs. It requires identical reports, prints both medians,
+then checks Git cleanliness, removes the views, and verifies empty state after
+GC. No timing threshold is a correctness gate.
+
 For real Git LFS coverage at the bounded-batch edges, put `git-lfs` on `PATH`
 and use matching release builds:
 

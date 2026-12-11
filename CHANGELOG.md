@@ -7,6 +7,12 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Changed
 
+- `riftri status` and `riftri worktree list` walk views and immutable bases
+  in one pool of up to four workers, so a base walk overlaps the view walks
+  instead of starting after them. Reports and the first reported error are
+  unchanged. With 20,000 tracked files, `status --json` fell from a 690 ms to
+  a 500 ms median with one view, and from 921 ms to 760 ms with two, over
+  eight interleaved pairs on a loaded machine.
 - Integrity markers for immutable bases and worktree snapshots read entry
   metadata and file bytes on up to eight threads, while one SHA-256 still takes
   them in walk order. Markers are byte-for-byte unchanged, so existing bases
