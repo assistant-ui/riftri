@@ -100,7 +100,7 @@ export interface ManagedWorktree {
   detached: boolean;
   backend: string;
   base_path: string;
-  /** Filesystem-accounted bytes this worktree actually occupies. */
+  /** Gross worktree allocation. Each native clone counts shared blocks in full. */
   allocated_bytes: number;
   /** Bytes the same content would occupy without sharing. */
   logical_bytes: number;

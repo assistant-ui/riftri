@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 
@@ -60,4 +62,67 @@ test("the shared client documents the exit codes it branches on", () => {
 
 test("the custom harness guide points at the runnable examples", () => {
   assert.match(read("docs/custom-harness.md"), /\.\.\/examples\/|examples\//);
+});
+
+test("parallel tasks renders gross, private, and saved bytes from one status report", (t) => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "riftri-parallel-tasks-"));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  const runner = path.join(fixture, "parallel-tasks/run.mjs");
+  fs.cpSync(path.join(examples, "parallel-tasks"), path.dirname(runner), { recursive: true });
+  fs.mkdirSync(path.join(fixture, "lib"));
+  fs.writeFileSync(
+    path.join(fixture, "lib/riftri.mjs"),
+    `
+    let statusReads = 0;
+    export function riftri([command, subcommand]) {
+      if (command === "worktree" && subcommand === "list") throw new Error("Unexpected inventory read");
+      if (command !== "status") return {};
+      if (++statusReads > 1) throw new Error("Status read twice");
+      return JSON.parse(process.env.TEST_STATUS);
+    }
+  `,
+  );
+
+  function measurements(worktrees, saved_bytes, counts_complete = true) {
+    const report = {
+      state_directory: path.join(fixture, "state"),
+      worktrees,
+      saved_bytes,
+      counts_complete,
+    };
+    const output = execFileSync(process.execPath, [runner, fixture, "1"], {
+      encoding: "utf8",
+      env: { ...process.env, TEST_STATUS: JSON.stringify(report) },
+    });
+    const scope = counts_complete ? "all" : "reported";
+    assert.ok(output.includes(`${scope} active worktrees (${worktrees.length})`), output);
+    assert.ok(output.includes(report.state_directory), output);
+    return output.match(/\b(?:allocated_bytes|private_bytes|saved_bytes)=\S+/g);
+  }
+
+  const first = { allocated_bytes: 100, private_bytes: 4 };
+  assert.deepEqual(measurements([first, { allocated_bytes: 20, private_bytes: 8 }], -7), [
+    "allocated_bytes=120",
+    "private_bytes=12",
+    "saved_bytes=-7",
+  ]);
+  const zero = ["allocated_bytes=0", "private_bytes=0", "saved_bytes=0"];
+  assert.deepEqual(measurements([{ allocated_bytes: 0, private_bytes: 0 }], 0), zero);
+  assert.deepEqual(measurements([], 0, false), zero);
+  assert.deepEqual(measurements([first], -4, false), [
+    "allocated_bytes=100",
+    "private_bytes=4",
+    "saved_bytes=-4",
+  ]);
+  for (const unknown of [null, undefined]) {
+    assert.deepEqual(
+      measurements([first, { allocated_bytes: 20, private_bytes: unknown }], unknown),
+      ["allocated_bytes=120", "private_bytes=unknown", "saved_bytes=unknown"],
+    );
+    assert.deepEqual(measurements([{ allocated_bytes: unknown, private_bytes: 0 }], 0), [
+      "allocated_bytes=unknown",
+      "private_bytes=0",
+      "saved_bytes=0",
+    ]);
+  }
 });

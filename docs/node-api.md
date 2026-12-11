@@ -29,12 +29,12 @@ no separate download or path to configure. TypeScript types ship with it.
 | `isOptimizable(destination)` | `boolean` — the common `doctor` question |
 | `enable()` / `disable()` | Per-repository opt-in |
 | `worktree.add(path, opts)` | Backend, base, `reused_base`, journal path, `metadata` |
-| `worktree.list()` | Managed worktrees with `allocated_bytes` and `metadata` |
+| `worktree.list()` | Managed worktrees with gross `allocated_bytes`, `private_bytes` (file data unique to the worktree, or `null` when unknown), and `metadata` |
 | `worktree.owner(path)` | Managing `state_directory`, or `null` for an unmanaged path; no disk-usage walk |
 | `worktree.inspect(paths)` | Ordered batch of ownership, backend, and mount readiness; no content or disk-usage walk |
 | `worktree.remove(path, { force })` | Refuses a dirty worktree unless forced |
 | `worktree.move` / `compact` / `prune` | Lifecycle operations |
-| `status()` | Bases, totals, pending operations, diagnostics |
+| `status()` | Bases, totals, pending operations, and diagnostics for one state directory. Signed `saved_bytes` compares the reported active worktrees with one plain checkout each, or is `null` when unknown |
 | `history()` | Every worktree recorded, including removed and rolled-back ones, with `created_at` and `ended_at` |
 | `repair()` | Resume or roll back after an interrupted run |
 | `gc({ apply })` | Plan, or reclaim unreferenced bases |

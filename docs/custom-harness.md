@@ -225,11 +225,15 @@ A forced removal records an exact content snapshot first and stops if the
 view changed after that intent — so a task that wrote files while you were
 tearing it down does not lose them silently.
 
-**Storage is observable.** `worktree list --json` reports `allocated_bytes`
-and `logical_bytes` per worktree alongside its backend and shared base, and
-`status --json` adds totals, pending operations, and `diagnostic_issues`.
-That is what lets a harness show users where disk actually went, and what
-`gc` and `worktree compact` act on when reclaiming it.
+**Storage is observable.** `worktree list --json` reports each worktree's
+backend, base, and `private_bytes`, the file data unique to that worktree.
+Each native clone's `allocated_bytes` includes shared blocks in full. For the
+selected state directory, read the top-level `saved_bytes` from `status --json`.
+It compares the reported active worktrees with one plain checkout each,
+counting each base in use once. A negative value means sharing costs more.
+If any reported worktree's `private_bytes` is `null`, savings are unknown.
+When `counts_complete` is false, those figures cover a partial inventory.
+Status also reports pending operations and `diagnostic_issues`.
 
 **Parallel creation is coordinated.** Concurrent adds of the same base are
 serialized by per-base locks: one process materializes it, the rest verify
