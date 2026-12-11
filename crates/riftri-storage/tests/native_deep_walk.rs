@@ -61,6 +61,12 @@ fn exercise(phase: &str, test: &str) {
                 assert_eq!(mode(leaf.parent().unwrap()) & 0o700, 0o700);
                 assert_eq!(mode(&leaf) & 0o222, 0);
             }
+            #[cfg(target_os = "macos")]
+            "remove" => {
+                riftri_storage::make_tree_removable(&source).unwrap();
+                riftri_storage::remove_tree(&source).unwrap();
+                assert!(!source.exists());
+            }
             _ => unreachable!(),
         }
         return;
@@ -89,7 +95,10 @@ fn exercise(phase: &str, test: &str) {
         .output()
         .unwrap();
     // Cleanup runs with the parent's normal descriptor limit even on failure.
-    Native::make_tree_owner_writable(&source).unwrap();
+    // Only a removal that succeeded leaves nothing to clean up.
+    if source.exists() {
+        Native::make_tree_owner_writable(&source).unwrap();
+    }
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -114,4 +123,10 @@ fn deep_writable_walk_bounds_directory_handles() {
 #[test]
 fn deep_removal_walk_bounds_directory_handles() {
     exercise("removable", "deep_removal_walk_bounds_directory_handles");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn deep_removal_bounds_directory_handles() {
+    exercise("remove", "deep_removal_bounds_directory_handles");
 }

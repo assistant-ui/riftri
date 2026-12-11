@@ -21,6 +21,13 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   On a 9,394-file assistant-ui tree, the step of a cached APFS add that runs it
   fell from a 0.52 s to a 0.43 s median over 12 interleaved pairs. The same
   trees are flagged for the destination probe as before.
+- On macOS, every tree Riftri deletes is deleted on up to four threads, each
+  holding one directory handle at a time. That covers removal and compaction
+  quarantines, collected bases, and an add's rollback staging. On a
+  9,394-file assistant-ui view, `riftri worktree remove` fell from a 1.33 s to
+  a 0.94 s median over 14 interleaved pairs on a loaded machine. A tree 128
+  directories deep now deletes under a 64-descriptor limit; the previous
+  delete held one handle per level and ran out.
 
 ### Fixed
 
