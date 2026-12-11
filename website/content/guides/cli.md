@@ -48,8 +48,8 @@ riftri worktree remove ../app-login
 ## Machine-readable output
 
 Every command that reports or changes state accepts `--json` and prints one
-versioned report on stdout — `doctor`, `backends`, `status`, `repair`, `gc`,
-and every `worktree` subcommand. Any command accepts `--json-errors`, which
+versioned report on stdout — `doctor`, `backends`, `status`, `history`, `repair`,
+`gc`, and every `worktree` subcommand. Any command accepts `--json-errors`, which
 emits one failure receipt on stderr instead of human text.
 
 Report fields use `snake_case` (`schema_version`). Failure receipt fields

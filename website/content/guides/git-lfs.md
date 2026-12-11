@@ -20,10 +20,9 @@ riftri worktree add ../app-auth -b feature/auth main
 
 - Missing or invalid local LFS objects.
 - Custom LFS storage, filter commands, or pointer extensions.
-- An executable `post-checkout` hook (including Git LFS's own) or a custom
-  `core.hooksPath`.
 - Sparse worktrees with LFS paths are not supported yet.
 
-Do not remove a required hook to enable Riftri; use ordinary Git outside
-interception instead. Full eligibility and object-verification rules:
+Git LFS's own `post-checkout` hook does not block creation: Riftri runs it
+after creating the worktree, honoring `core.hooksPath`, exactly as
+`git worktree add` would. Full eligibility and object-verification rules:
 **View .md**.
