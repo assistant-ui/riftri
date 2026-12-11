@@ -1506,20 +1506,31 @@ fn shell_hook_rejects_a_symlinked_shim_directory() {
 #[test]
 fn shell_status_explains_global_scope_and_deactivation_restores_git() {
     let fixture = RepositoryFixture::new();
-    let cache = tempdir().expect("shell hook cache");
+    let cache = tempfile::Builder::new()
+        .prefix("riftri-tools-")
+        .tempdir()
+        .expect("shell hook cache");
+    std::os::unix::fs::symlink(real_git::real_git(), cache.path().join("git"))
+        .expect("link fixture Git");
     assert!(riftri(&fixture.repository, &["enable"]).status.success());
     let binary = env!("CARGO_BIN_EXE_riftri");
     let output = fresh_shell_command("sh")
         .args([
-            "-c",
-            "eval \"$(\"$RIFTRI_TEST_BIN\" shell hook sh)\"\n\
+            "-ec",
+            "export PATH=\"$RIFTRI_CACHE_DIR:$PATH\"\n\
+             original_git=$RIFTRI_CACHE_DIR/git\n\
+             eval \"$(\"$RIFTRI_TEST_BIN\" shell hook sh)\"\n\
              \"$RIFTRI_TEST_BIN\" shell status \"$RIFTRI_TEST_REPOSITORY\"\n\
              PATH=$PATH:$RIFTRI_CACHE_DIR/shims/v1; export PATH\n\
              eval \"$(\"$RIFTRI_TEST_BIN\" shell deactivate sh)\"\n\
              case :$PATH: in *:$RIFTRI_CACHE_DIR/shims/v1:*) exit 43 ;; esac\n\
              printf 'marker=%s\\n' \"${RIFTRI_SHIM_ACTIVE-unset}\"\n\
              printf 'real_git=%s\\n' \"${RIFTRI_REAL_GIT-unset}\"\n\
-             command -v git",
+             restored_git=$(command -v git)\n\
+             if [ \"$restored_git\" != \"$original_git\" ]; then\n\
+                 printf 'expected Git at %s after deactivation, found %s\\n' \"$original_git\" \"$restored_git\" >&2\n\
+                 exit 1\n\
+             fi",
         ])
         .env("RIFTRI_TEST_BIN", binary)
         .env("RIFTRI_TEST_REPOSITORY", &fixture.repository)
@@ -1539,7 +1550,6 @@ fn shell_status_explains_global_scope_and_deactivation_restores_git() {
     assert!(stdout.contains("Effective optimized interception: active"));
     assert!(stdout.contains("marker=unset"));
     assert!(stdout.contains("real_git=unset"));
-    assert!(!stdout.lines().last().expect("git path").contains("riftri"));
 }
 
 #[cfg(unix)]

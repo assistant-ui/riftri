@@ -3595,6 +3595,38 @@ mod tests {
     }
 
     #[test]
+    fn cli_reference_covers_public_leaf_commands() {
+        use std::collections::BTreeSet;
+
+        fn check(command: &clap::Command, path: &str, entries: &BTreeSet<String>) {
+            if command.has_subcommands() {
+                for child in command.get_subcommands().filter(|cmd| !cmd.is_hide_set()) {
+                    check(child, &format!("{path} {}", child.get_name()), entries);
+                }
+            } else {
+                assert!(entries.contains(path), "docs/cli.md is missing `{path}`");
+            }
+        }
+
+        let entries = include_str!("../../../docs/cli.md")
+            .lines()
+            .filter(|line| {
+                line.starts_with("### `riftri ") || line.starts_with("- **`riftri shell ")
+            })
+            .filter_map(|line| line.split('`').nth(1))
+            .map(|usage| {
+                usage
+                    .split_whitespace()
+                    .take_while(|word| !word.starts_with(['[', '<']))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        let cli = Cli::command();
+        check(&cli, cli.get_name(), &entries);
+    }
+
+    #[test]
     fn parses_machine_readable_failure_output_globally() {
         let cli = Cli::try_parse_from([
             "riftri",

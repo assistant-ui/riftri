@@ -13,7 +13,7 @@ Two conventions apply everywhere:
   receipt contract is documented in the
   [agent integration guide](agent-integration.md).
 - **`--json`** is accepted by the explicit commands that report or change state
-  (`doctor`, `backends`, `status`, `repair`, `gc`, and all `worktree`
+  (`doctor`, `backends`, `status`, `history`, `repair`, `gc`, and all `worktree`
   subcommands). It emits stable machine-readable JSON on success.
 
 When using both flags, check the exit code before parsing the output. On
@@ -32,15 +32,17 @@ long-running lifecycle commands and is suppressed with the global
 
 Repository-selecting commands consistently accept `--repository <PATH>`,
 defaulting to the current directory (`.`). `enable`, `disable`, `doctor`,
-`status`, `repair`, `gc`, and `shell status` also keep their older positional
+`status`, `history`, `repair`, `gc`, and `shell status` also accept a positional
 repository argument. Use one form, not both; conflicting selectors are a usage
 error, never a silent override. For example, `riftri status --repository ../app
 --json` and `riftri status ../app --json` inspect the same repository.
 `backends` takes a filesystem destination rather than a repository, and `exec`
 uses `--worktree` to select the child's working directory; neither accepts
 `--repository`.
-Commands that touch Riftri state accept `--state-dir <PATH>` to override the
-default state directory at `<common-git-dir>/riftri`.
+Where supported, `--state-dir <PATH>` overrides the default state directory at
+`<common-git-dir>/riftri`. `worktree owner` and `worktree inspect` have no
+`--state-dir` option. They search the default and every registered state
+directory.
 
 ## Exit codes
 
@@ -508,7 +510,9 @@ accepted as a hidden compatibility alias.
 ## Worktrees
 
 All `riftri worktree` subcommands accept `--repository <REPOSITORY>`
-(default `.`), `--state-dir <STATE_DIR>`, and `--json`.
+(default `.`) and `--json`. `owner` and `inspect` search the default and every
+registered state directory. The other subcommands also accept
+`--state-dir <STATE_DIR>`.
 
 ### `riftri worktree owner <path>`
 
@@ -520,6 +524,45 @@ plus `native_path_encoding`. Missing or malformed registrations and incomplete
 operations fail closed rather than reporting an unmanaged path. This is advisory
 routing, not permission to delete: subsequent lifecycle commands still validate
 their state and acquire their own locks. No repository enable flag is required.
+
+### `riftri worktree inspect [OPTIONS] <PATHS>...`
+
+Inspect ownership and mount readiness for one or more exact worktree roots in
+one read-only query, without traversing worktree files or measuring disk use.
+
+```console
+$ riftri worktree inspect --repository . --json -- ../task-1 ../task-2
+```
+
+The JSON report has `schema_version` 1 and a `worktrees` array with one entry
+per path in input order. Each entry carries the requested `path`, its owning
+`state_directory`, the storage `backend`, and `mount_status`. The
+`path_native_hex` and `state_directory_native_hex` fields preserve the exact
+paths in the encoding named by the report's `native_path_encoding`.
+
+For an unmanaged path, `state_directory`, `state_directory_native_hex`,
+`backend`, and `mount_status` are all `null`. The whole batch fails without
+partial results if a registered state directory is missing, a registration is
+invalid, or ownership of any requested path is ambiguous or incomplete, as
+can happen during a pending move.
+
+Native-clone worktrees have a `null` `mount_status`. For OverlayFS,
+`mount_status` reports readiness for that worktree. Start a process there
+only when its status is `active`.
+
+| Mount status | Meaning |
+| --- | --- |
+| `active` | The journaled mount is live in the current mount namespace. |
+| `recovery-required` | The mount is absent or Riftri has yet to record its identity. |
+| `different-namespace` | The journal records a different mount namespace for this boot. |
+| `foreign` | The mount or its recovery state does not match the journal. |
+| `unavailable` | Riftri cannot determine mount readiness on this platform or from the recorded mount metadata. |
+
+For `recovery-required`, run `riftri repair` with the same `--repository` and
+the owning state directory as `--state-dir`. When building the argument from
+JSON, decode `state_directory_native_hex` using `native_path_encoding` to
+preserve the exact path. Repair can skip a busy operation, so inspect again
+to confirm the mount is `active`.
 
 ### `riftri worktree list`
 

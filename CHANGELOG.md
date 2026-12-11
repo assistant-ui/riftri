@@ -41,6 +41,12 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 - When Git exits unsuccessfully before answering a blob request, Riftri
   reports its exit status and diagnostic.
 
+### Documentation
+
+- The CLI reference documents `riftri worktree inspect`, including batch
+  ownership errors and OverlayFS readiness after repair. It also clarifies
+  state-directory selection and lists `history` among the JSON reports.
+
 ## [0.7.1] - 2026-11-25
 
 ### Changed
