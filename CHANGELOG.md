@@ -21,6 +21,13 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   On a 9,394-file assistant-ui tree, the step of a cached APFS add that runs it
   fell from a 0.52 s to a 0.43 s median over 12 interleaved pairs. The same
   trees are flagged for the destination probe as before.
+- On macOS, an add reads the new view's files on four threads while Git's index
+  refresh runs, in the order Git reads them, up to 1 GiB. macOS caches file
+  data per file, so a fresh APFS clone has nothing cached, and Git read every
+  file from disk on one thread. Git still reads and hashes every file. On a
+  9,623-file assistant-ui tree on a loaded machine, a cached add fell from a
+  5.20 s to a 3.47 s median over eight interleaved pairs, and four concurrent
+  adds from 8.78 s to 7.31 s. Each add uses about 6% more CPU.
 
 ### Fixed
 

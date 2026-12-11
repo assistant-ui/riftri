@@ -671,6 +671,22 @@ avoiding a separate permission traversal. Immutable-base integrity verification,
 journal transitions, Git index initialization, and final clean-state checks are
 unchanged.
 
+macOS caches file data per file, not per disk block, so an APFS view shares its
+base's blocks but none of its cached pages. Git's index refresh then reads every
+file of a new view on one thread, waiting on the disk for each. From
+`git-pointer-restored` until the clean check returns, an add therefore reads the
+view's regular files on as many threads as file clones use, in Git's index
+order, so each file is read shortly before Git reaches it. It stops at 1 GiB,
+when the clean check returns, or when the add fails. The walk holds one
+directory handle at a time, opens files with `O_NOFOLLOW`, and skips anything it
+cannot list or open. Nothing changes in the view, and Git still reads and
+hashes every file before the clean check. Other platforms read nothing.
+
+The reads are ordinary `read` calls rather than `F_RDADVISE` read-ahead. macOS
+keeps read-ahead pages on a speculative queue capped at a small share of memory,
+and with four adds at once it dropped them before Git reached them: one batch
+read 2.9 GB from disk where `main` read about 1 GB, and took twice as long.
+
 On Linux, Riftri accepts Btrfs and reflink-enabled XFS only after an active
 `FICLONE` check succeeds on two unnamed files in the destination volume. The
 unnamed probe cannot leave a path behind after interruption. Every regular file
