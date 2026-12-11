@@ -14,9 +14,12 @@ use super::super::tests::git;
 use super::super::{
     MoveWorktreeRequest, RemoveWorktreeRequest, add_worktree, inspect_managed_worktrees,
     managed_worktree_state_directory, move_worktree_inner, remove_worktree_inner,
-    storage_accounting, worktree_inventory_across_states,
+    worktree_inventory_across_states,
 };
-use super::{Fixture, TreeFile, edit_journal, journal_path_value, registered, snapshot};
+use super::{
+    Fixture, TreeFile, accounting_in_every_scope, edit_journal, journal_path_value, registered,
+    snapshot,
+};
 use crate::MoveWorktreePhase;
 use crate::journal::JournalStore;
 
@@ -216,9 +219,9 @@ fn inventory_with(tc: TestCase, damage: Damage) {
 
     // Status of each state answers on its own, and nothing above wrote to a
     // view.
-    storage_accounting(&states[0]).expect("status of the healthy state");
+    accounting_in_every_scope(&states[0]);
     if damage != Damage::UnreadableJournal {
-        storage_accounting(&states[1]).expect("status of the damaged state");
+        accounting_in_every_scope(&states[1]);
     }
     for (view, content) in views.iter().zip(&contents) {
         assert_eq!(

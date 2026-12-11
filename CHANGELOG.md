@@ -7,6 +7,16 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Changed
 
+- `riftri worktree list` and `worktree list --all-states` no longer walk the
+  immutable bases retained since the last `gc`. The list prints only views and
+  diagnostics, so its output is unchanged, and its cost now follows the number
+  of live views. Planning `git worktree prune` through the shim also stops
+  measuring views and bases, since it reads only journal counts. With 10
+  retained bases of 5,000 files and one live view, `worktree list --json` fell
+  from a 103.97 ms to a 47.70 ms median over six alternating pairs on APFS.
+  `riftri status` still measures everything. One error path changes: a
+  retained base that cannot be read still fails `status`, but no longer fails
+  `worktree list`.
 - Integrity markers for immutable bases and worktree snapshots read entry
   metadata and file bytes on up to eight threads, while one SHA-256 still takes
   them in walk order. Markers are byte-for-byte unchanged, so existing bases

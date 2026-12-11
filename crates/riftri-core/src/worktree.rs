@@ -1573,7 +1573,7 @@ pub fn worktree_inventory_across_states(
     // main root queried from a linked worktree) still get their own inspection.
     identity_cache.insert(repository_root.to_path_buf(), Some(query_identity.clone()));
     for (state_directory, source) in discovered {
-        let report = match storage_accounting(&state_directory) {
+        let report = match worktree_inventory(&state_directory) {
             Ok(report) => report,
             Err(error) => {
                 inventory.states.push(StateWorktreeInventory {
@@ -2032,8 +2032,46 @@ pub fn worktree_history(_state_directory: &Path) -> Result<WorktreeHistoryReport
     Ok(WorktreeHistoryReport::default())
 }
 
+/// How much of the state directory [`storage_accounting_scoped`] walks on
+/// disk. Every scope reports the same journal counts, views (apart from their
+/// sizes) and diagnostic issues; the narrower ones skip size measurements their
+/// callers never read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccountingScope {
+    /// Measure every view and every referenced or retained base.
+    Full,
+    /// Measure views only: no bases, totals or savings.
+    Views,
+    /// Measure nothing: views keep zero sizes and no bases are listed.
+    Counts,
+}
+
 pub fn storage_accounting(
     state_directory: &Path,
+) -> Result<StorageAccountingReport, WorktreeError> {
+    storage_accounting_scoped(state_directory, AccountingScope::Full)
+}
+
+/// The worktree inventory `riftri worktree list` prints: the same views and
+/// diagnostic issues as [`storage_accounting`], without walking the immutable
+/// bases. Its `bases` are empty, its totals zero and its `saved_bytes` None.
+pub fn worktree_inventory(
+    state_directory: &Path,
+) -> Result<StorageAccountingReport, WorktreeError> {
+    storage_accounting_scoped(state_directory, AccountingScope::Views)
+}
+
+/// Journal counts, active views and diagnostic issues without measuring any
+/// view or base, for callers that only decide whether a state is in use.
+pub(crate) fn storage_accounting_counts(
+    state_directory: &Path,
+) -> Result<StorageAccountingReport, WorktreeError> {
+    storage_accounting_scoped(state_directory, AccountingScope::Counts)
+}
+
+fn storage_accounting_scoped(
+    state_directory: &Path,
+    scope: AccountingScope,
 ) -> Result<StorageAccountingReport, WorktreeError> {
     let state_directory = absolute_path(state_directory)?;
     let state_directory =
@@ -2255,8 +2293,13 @@ pub fn storage_accounting(
             });
         }
     }
+    let measured_views = if scope == AccountingScope::Counts {
+        Vec::new()
+    } else {
+        view_usages(&view_usage_requests)?
+    };
     for (view, (logical_bytes, allocated_bytes, private_bytes)) in
-        views.iter_mut().zip(view_usages(&view_usage_requests)?)
+        views.iter_mut().zip(measured_views)
     {
         view.logical_bytes = logical_bytes;
         view.allocated_bytes = allocated_bytes;
@@ -2270,8 +2313,15 @@ pub fn storage_accounting(
     }
     views.sort_unstable_by(|left, right| left.destination.cmp(&right.destination));
 
-    for base_path in retained_base_paths(&state_directory, UnsafeBaseInventory::Ignore)? {
-        references.entry(base_path).or_default();
+    // The narrower scopes stop here: their callers read no base, total or
+    // saving, so nothing below walks the retained immutable bases.
+    let measure_bases = scope == AccountingScope::Full;
+    if !measure_bases {
+        references.clear();
+    } else {
+        for base_path in retained_base_paths(&state_directory, UnsafeBaseInventory::Ignore)? {
+            references.entry(base_path).or_default();
+        }
     }
     let references = references.into_iter().collect::<Vec<_>>();
     let mut base_usage_requests = Vec::new();
@@ -2304,13 +2354,19 @@ pub fn storage_accounting(
         });
     }
 
-    let total_logical_bytes = bases
-        .iter()
-        .map(|base| base.logical_bytes)
-        .chain(views.iter().map(|view| view.logical_bytes))
-        .fold(0_u64, u64::saturating_add);
-    let total_allocated_bytes = cow_aware_allocated_total(&bases, &views);
-    let saved_bytes = saved_bytes(&bases, &views);
+    let (total_logical_bytes, total_allocated_bytes, saved_bytes) = if measure_bases {
+        (
+            bases
+                .iter()
+                .map(|base| base.logical_bytes)
+                .chain(views.iter().map(|view| view.logical_bytes))
+                .fold(0_u64, u64::saturating_add),
+            cow_aware_allocated_total(&bases, &views),
+            saved_bytes(&bases, &views),
+        )
+    } else {
+        (0, 0, None)
+    };
     let mut state_diagnosis = diagnose_state_paths(
         &state_directory,
         &add_journals,
@@ -18372,6 +18428,9 @@ mod tests {
         symlink(&outside, &root).expect("symlink immutable-base root");
 
         let status = storage_accounting(&state).expect("diagnose symlinked base root");
+        let listed = super::worktree_inventory(&state).expect("list beside a symlinked base root");
+        assert_eq!(listed.views, status.views);
+        assert_eq!(listed.diagnostic_issues, status.diagnostic_issues);
         let collection_error = garbage_collect_inner(&state, false, None)
             .expect_err("collection must reject symlinked base root");
 

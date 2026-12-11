@@ -254,6 +254,16 @@ foreign repositories are each inspected once. A linked-worktree query must
 still inspect its distinct recorded main root. Cleanup is checked through
 remove, GC and repair. This does not skip storage accounting or diagnostics.
 
+For `worktree list` beside retained immutable bases, run
+`node docs/benchmarks/list-bases.mjs BEFORE AFTER NEW_OUTPUT_DIR [FILES=5000] [BASES=10]`.
+The fixture commits FILES files in BASES distinct trees, adds and removes a
+view of each to retain BASES bases without `gc`, and keeps one live view. Six
+alternating pairs of `worktree list --json` must print byte-identical reports.
+Cleanup is checked through remove, `gc --apply`, repair and an empty status.
+On an Apple M1 APFS volume (macOS 26.2) with release builds, the list fell from a
+103.97 ms to a 47.70 ms median: it no longer walks the ten retained bases.
+`status` still measures every base.
+
 For many-cone sparse selection, compare matching release binaries with
 `node docs/benchmarks/sparse-selection.mjs BEFORE AFTER NEW_OUTPUT_DIR`.
 Defaults are 20,000 directories, 1,000 selected cones, and three alternating

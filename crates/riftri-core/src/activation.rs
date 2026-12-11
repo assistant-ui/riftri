@@ -19,13 +19,14 @@ use thiserror::Error;
 use crate::worktree::{
     git_command_root, managed_worktree_paths_in, move_worktree_inspected,
     prune_worktrees_inspected, remove_worktree_inspected, repository_state_directories_with_git,
+    storage_accounting_counts,
 };
 use crate::{
     AddWorktreeRequest, AddWorktreeResult, MoveWorktreeRequest, MoveWorktreeResult,
     PruneWorktreesRequest, PruneWorktreesResult, RemoveWorktreeRequest, RemoveWorktreeResult,
     WORKTREE_METADATA_ENV, WorktreeError, WorktreeMetadata, WorktreeMode,
     add_worktree_with_metadata, force_remove_worktree, move_worktree, prune_worktrees,
-    remove_worktree, storage_accounting,
+    remove_worktree,
 };
 
 pub const ENABLED_CONFIG_KEY: &str = "riftri.enabled";
@@ -2362,7 +2363,7 @@ fn plan_enabled_prune(
     let mut managed_states = Vec::new();
     for state_directory in repository_state_directories_with_git(&Git::default(), repository_info)?
     {
-        let status = storage_accounting(&state_directory)?;
+        let status = storage_accounting_counts(&state_directory)?;
         if status.active_views > 0
             || status.pending_adds > 0
             || status.pending_removals > 0

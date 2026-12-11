@@ -158,6 +158,32 @@ impl Fixture {
     }
 }
 
+/// Status of `state`, after checking that the narrower accounting scopes
+/// agree with it. `worktree list` must see the same report apart from the
+/// base walk it skips, and prune planning the same report apart from every
+/// size it skips.
+pub(super) fn accounting_in_every_scope(state: &Path) -> super::StorageAccountingReport {
+    let full = super::storage_accounting(state).expect("full storage accounting");
+    let unmeasured_bases = super::StorageAccountingReport {
+        bases: Vec::new(),
+        total_logical_bytes: 0,
+        total_allocated_bytes: 0,
+        saved_bytes: None,
+        ..full.clone()
+    };
+    let inventory = super::worktree_inventory(state).expect("worktree inventory");
+    assert_eq!(inventory, unmeasured_bases, "the list differs from status");
+    let mut unmeasured = unmeasured_bases;
+    for view in &mut unmeasured.views {
+        view.logical_bytes = 0;
+        view.allocated_bytes = 0;
+        view.private_bytes = None;
+    }
+    let counts = super::storage_accounting_counts(state).expect("accounting counts");
+    assert_eq!(counts, unmeasured, "prune planning differs from status");
+    full
+}
+
 fn quote_fast_import_path(path: &[u8]) -> Vec<u8> {
     let mut quoted = vec![b'"'];
     for byte in path {

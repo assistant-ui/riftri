@@ -15,12 +15,12 @@ use riftri_storage::BackendKind;
 
 use super::super::tests::git;
 use super::super::{
-    StateDirectorySource, WorktreeError, add_worktree, forget_missing_state_directory,
-    garbage_collect, garbage_collect_inner, is_managed_worktree, recover_incomplete_operations,
-    repository_state_directories, storage_accounting, verify_existing_base,
-    worktree_inventory_across_states,
+    RemoveWorktreeRequest, StateDirectorySource, WorktreeError, add_worktree,
+    forget_missing_state_directory, garbage_collect, garbage_collect_inner, is_managed_worktree,
+    recover_incomplete_operations, remove_worktree, repository_state_directories,
+    storage_accounting, verify_existing_base, worktree_inventory, worktree_inventory_across_states,
 };
-use super::{Entry, Fixture, TreeFile, snapshot};
+use super::{Entry, Fixture, TreeFile, accounting_in_every_scope, snapshot};
 use crate::journal::{CollectionJournalStore, JournalPaths, JournalRecord, JournalStore};
 use crate::{AddWorktreePhase, GarbageCollectionPhase, base_integrity};
 
@@ -441,7 +441,7 @@ fn collection_deletes_only_real_marked_bases(tc: TestCase) {
             );
         }
     }
-    let accounting = storage_accounting(&fixture.state).expect("status after collection");
+    let accounting = accounting_in_every_scope(&fixture.state);
     assert_eq!(accounting.pending_collections, 0);
 }
 
@@ -520,7 +520,7 @@ fn an_interrupted_collection_resumes_or_yields_to_a_new_reference(tc: TestCase) 
         marker.exists(),
         phase == GarbageCollectionPhase::IntentRecorded
     );
-    let pending = storage_accounting(&fixture.state).expect("status while pending");
+    let pending = accounting_in_every_scope(&fixture.state);
     assert_eq!(pending.pending_collections, 1);
 
     match interference {
@@ -750,7 +750,7 @@ fn status_reports_foreign_state_paths_and_nothing_deletes_them(tc: TestCase) {
     let commit = fixture.commit("main", &[TreeFile::regular("a.txt", b"text\n")]);
     let view = fixture.path("view");
     let added = add_worktree(fixture.add_request(&view, &commit)).expect("managed view");
-    let clean = storage_accounting(&fixture.state).expect("status of a fresh state");
+    let clean = accounting_in_every_scope(&fixture.state);
     assert!(clean.diagnostic_issues.is_empty(), "{clean:?}");
 
     let outside = fixture.path("outside");
@@ -780,7 +780,7 @@ fn status_reports_foreign_state_paths_and_nothing_deletes_them(tc: TestCase) {
     tc.note(&format!("planted {planted:?}"));
     let before = snapshot(&fixture.state);
 
-    let accounting = storage_accounting(&fixture.state).expect("status with foreign paths");
+    let accounting = accounting_in_every_scope(&fixture.state);
     assert_eq!(accounting.active_views, 1, "{accounting:?}");
     assert_eq!(accounting.views[0].destination, view);
     for (path, explanation, _) in &planted {
@@ -838,6 +838,78 @@ fn status_reports_foreign_state_paths_and_nothing_deletes_them(tc: TestCase) {
     assert_eq!(fs::read(outside.join("data")).unwrap(), b"user data\n");
     assert!(added.base_path.is_dir(), "the active view lost its base");
     assert_eq!(fs::read(view.join("a.txt")).unwrap(), b"text\n");
+}
+
+/// `worktree list` reads views and diagnostics only, so it never walks the
+/// bases retained since the last collection: one live view beside two
+/// retained bases, one marked damaged, lists exactly as status does, and an
+/// unreadable retained base fails status but not the list.
+#[test]
+fn the_list_skips_retained_bases_that_status_measures() {
+    let fixture = Fixture::new();
+    let mut retained = Vec::new();
+    for branch in ["first", "second"] {
+        let commit = fixture.commit(
+            branch,
+            &[TreeFile::regular("a.txt", format!("{branch}\n").as_bytes())],
+        );
+        let view = fixture.path(branch);
+        let added = add_worktree(fixture.add_request(&view, &commit)).expect("add");
+        remove_worktree(RemoveWorktreeRequest {
+            repository: fixture.repository.clone(),
+            destination: view,
+            state_dir: Some(fixture.state.clone()),
+        })
+        .expect("remove");
+        retained.push(added.base_path);
+    }
+    let commit = fixture.commit("main", &[TreeFile::regular("a.txt", b"live\n")]);
+    let live = fixture.path("live");
+    add_worktree(fixture.add_request(&live, &commit)).expect("live view");
+    fs::write(retained[0].with_extension("damaged"), b"").unwrap();
+    fs::write(fixture.state.join("operations/18aa-1-0.json"), b"not json").unwrap();
+    fs::write(fixture.state.join("removals/18aa-1-1.json"), b"{}").unwrap();
+
+    let status = accounting_in_every_scope(&fixture.state);
+    assert_eq!(status.views.len(), 1);
+    assert_eq!(status.views[0].destination, live);
+    assert_eq!(status.bases.len(), 3, "{:?}", status.bases);
+    for base in &retained {
+        let base = status
+            .bases
+            .iter()
+            .find(|accounted| &accounted.path == base)
+            .expect("status lists each retained base");
+        assert_eq!(base.reference_count, 0);
+        assert!(base.logical_bytes > 0, "{base:?}");
+    }
+    assert!(status.bases.iter().any(|base| base.damaged));
+    assert_eq!(
+        status
+            .diagnostic_issues
+            .iter()
+            .filter(|issue| issue.reason.contains("malformed durable operation journal"))
+            .count(),
+        2,
+        "{:?}",
+        status.diagnostic_issues
+    );
+    let listed = worktree_inventory(&fixture.state).expect("list");
+    assert!(listed.bases.is_empty(), "{:?}", listed.bases);
+
+    let mode = fs::metadata(&retained[1]).unwrap().permissions().mode();
+    fs::set_permissions(&retained[1], fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = fs::read_dir(&retained[1]).is_err();
+    let status_error = storage_accounting(&fixture.state).map(|_| ());
+    let unscoped = worktree_inventory(&fixture.state);
+    fs::set_permissions(&retained[1], fs::Permissions::from_mode(mode)).unwrap();
+    // Privileged runs read through the mode; the walk then proves nothing.
+    if unreadable {
+        status_error.expect_err("status walks the unreadable retained base");
+    }
+    let unscoped = unscoped.expect("the list never opens a retained base");
+    assert_eq!(unscoped.views, status.views);
+    assert_eq!(unscoped.diagnostic_issues, status.diagnostic_issues);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
