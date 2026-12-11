@@ -32,6 +32,35 @@ test("native backend jobs exercise the globally installed npm command", async ()
   }
 });
 
+test("Btrfs runs the lifecycle suites and installed package on the declared Git floor", async () => {
+  const source = await readFile(
+    path.resolve(__dirname, "../../crates/riftri-git/src/lib.rs"),
+    "utf8",
+  );
+  const floor = /pub const MINIMUM_GIT_VERSION_TEXT: &str = "(\d+\.\d+)";/.exec(source);
+  assert.ok(floor, "riftri-git must declare its minimum Git version");
+
+  const { steps } = require("yaml").parse(await ciWorkflow()).jobs["linux-reflink"];
+  const btrfs = steps.filter((step) => step.if === "matrix.filesystem == 'btrfs'");
+  assert.ok(
+    btrfs.some((step) => step.run?.includes(`git-${floor[1]}.0.tar.xz`)),
+    `Btrfs must build Git ${floor[1]}.0`,
+  );
+  const lifecycle = btrfs.find((step) => step.run?.includes("pnpm run smoke:installed"));
+  assert.ok(lifecycle, "Btrfs must exercise the installed package on the Git floor");
+  assert.equal(lifecycle.env.TMPDIR, "${{ runner.temp }}/riftri-reflink");
+  assert.equal(lifecycle.env.RIFTRI_REQUIRE_REFLINK, "1");
+  assert.equal(lifecycle.env.RIFTRI_REQUIRE_INSTALLED_LIFECYCLE, "1");
+  assert.match(lifecycle.run, /export PATH="\$RUNNER_TEMP\/git-floor\/bin:\$PATH"/);
+  assert.match(lifecycle.run, /MINIMUM_GIT_VERSION_TEXT/);
+  assert.match(lifecycle.run, /\$\(git --version\)/);
+  assert.match(lifecycle.run, /cargo test --locked -p riftri-git --lib/);
+  assert.match(
+    lifecycle.run,
+    /cargo test --locked -p riftri-core --features native-cow-integration --test worktree/,
+  );
+});
+
 test("quality job test-executes both the tui and default/plain builds", async () => {
   const workflow = await ciWorkflow();
   const quality = jobSource(workflow, "quality");

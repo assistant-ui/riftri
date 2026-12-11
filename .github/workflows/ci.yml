@@ -652,6 +652,38 @@ jobs:
           path: ${{ runner.temp }}/riftri-native-cow-${{ matrix.filesystem }}.json
           if-no-files-found: error
 
+      - name: Build the minimum supported Git
+        if: matrix.filesystem == 'btrfs'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install --yes libcurl4-openssl-dev libexpat1-dev libssl-dev zlib1g-dev
+          archive=git-2.36.0.tar.xz
+          curl --fail --silent --show-error --location --retry 3 --remote-name "https://www.kernel.org/pub/software/scm/git/$archive"
+          echo "af5ebfc1658464f5d0d45a2bfd884c935fb607a10cc021d95bc80778861cc1d3  $archive" | sha256sum --check
+          tar -xf "$archive"
+          make -C "${archive%.tar.xz}" -j"$(nproc)" prefix="$RUNNER_TEMP/git-floor" \
+            NO_GETTEXT=YesPlease NO_TCLTK=YesPlease install
+
+      - name: Run lifecycle tests and installed npm workflow on the Git floor
+        if: matrix.filesystem == 'btrfs'
+        env:
+          RIFTRI_REQUIRE_REFLINK: "1"
+          RIFTRI_REQUIRE_INSTALLED_LIFECYCLE: "1"
+          TMPDIR: ${{ runner.temp }}/riftri-reflink
+        run: |
+          set -euo pipefail
+          export PATH="$RUNNER_TEMP/git-floor/bin:$PATH"
+          floor=$(sed -nE 's/^pub const MINIMUM_GIT_VERSION_TEXT: &str = "([0-9]+\.[0-9]+)";$/\1/p' crates/riftri-git/src/lib.rs)
+          actual=$(git --version)
+          if [[ "$(command -v git)" != "$RUNNER_TEMP/git-floor/bin/git" || "$actual" != "git version $floor.0" ]]; then
+            echo "::error::Expected Git $floor.0 from the floor build, found $actual at $(command -v git)."
+            exit 1
+          fi
+          cargo test --locked -p riftri-git --lib
+          cargo test --locked -p riftri-core --features native-cow-integration --test worktree
+          pnpm run smoke:installed
+
       - name: Unmount disposable test volume
         if: always()
         run: |
