@@ -75,7 +75,8 @@ accelerates worktree storage. If you want a different VCS, Riftri is not it.
   [filesystem compatibility](filesystem-compatibility.md). Riftri stops rather
   than silently making a full copy.
 - The checkout profile is outside the supported set today: custom filters,
-  sparse checkout, submodules, or non-canonical Git LFS configurations — see
-  the [Git LFS profile](git-lfs.md) and the [roadmap](../ROADMAP.md).
+  non-cone sparse checkout, submodules, or non-canonical Git LFS
+  configurations — see the [sparse checkout guide](sparse-checkout.md), the
+  [Git LFS profile](git-lfs.md), and the [roadmap](../ROADMAP.md).
 - You need cross-machine sharing or a commit/merge workflow — both are
   explicitly out of scope ([ROADMAP.md](../ROADMAP.md), deferred ideas).

@@ -298,10 +298,10 @@ records can also come from global or system attributes. Canonical
 Git LFS paths need verified objects already present in the default local LFS
 store; Riftri does not fetch them during creation. Custom filters, custom LFS
 storage or pointer extensions, external differences outside the checkout-neutral
-allowlist, a repository's own
-sparse-checkout profile, and submodules remain outside the supported checkout
-profile. Sparse worktrees are supported only as an explicit cone-mode request
-through `riftri worktree add --sparse-dir <DIR>`.
+allowlist, non-cone sparse checkout, and submodules remain outside the
+supported checkout profile. Cone-mode sparse worktrees are supported, either
+requested through `riftri worktree add --sparse-dir <DIR>` or inherited from a
+supported, nonempty cone when the add runs inside a sparse worktree.
 
 See the backend and compatibility guides below for exact requirements.
 

@@ -157,11 +157,12 @@ $ sudo riftri overlayfs install-helper
 ```
 
 **Riftri fails closed.** When a checkout cannot be reproduced exactly — custom
-filters, a repository's own sparse-checkout profile, submodules, external
-attributes, or non-canonical [Git LFS](docs/git-lfs.md) setups
+filters, non-cone sparse checkout, submodules, external attributes, or
+non-canonical [Git LFS](docs/git-lfs.md) setups
 — it stops before changing anything rather than silently falling back to a full
-copy. Sparse worktrees are supported when you ask for them explicitly, with
-[`--sparse-dir` cone selection](docs/sparse-checkout.md). See
+copy. Cone-mode sparse worktrees are supported, either requested with
+[`--sparse-dir`](docs/sparse-checkout.md) or inherited from a supported,
+nonempty cone when you add from inside a sparse worktree. See
 [how Riftri stays safe](docs/safety.md).
 
 ## Common commands
