@@ -5,6 +5,8 @@ mod support;
 
 #[path = "support/contract.rs"]
 mod contract;
+#[path = "support/real_git.rs"]
+mod real_git;
 
 #[path = "hegel_cli/common.rs"]
 mod common;

@@ -195,8 +195,8 @@ separately:
 ## Machine-readable contract
 
 Successful lifecycle commands accept `--json` and print exactly one versioned
-report on stdout — `doctor`, `backends`, `status`, `repair`, `gc`, and every
-`worktree` subcommand, including `worktree list`:
+report on stdout — `doctor`, `backends`, `status`, `history`, `repair`, `gc`, and
+every `worktree` subcommand, including `worktree list`:
 
 ```console
 $ riftri worktree add ../task-1 -b agent/task-1 --json

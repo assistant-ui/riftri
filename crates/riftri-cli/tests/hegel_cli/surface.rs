@@ -228,12 +228,7 @@ fn shell_status(
     }
     match activation.real {
         "git" => {
-            let located = std::process::Command::new("sh")
-                .args(["-c", "command -v git"])
-                .output()
-                .expect("locate git");
-            let located = String::from_utf8(located.stdout).expect("git path");
-            command.env("RIFTRI_REAL_GIT", located.trim_end());
+            command.env("RIFTRI_REAL_GIT", crate::real_git::real_git());
         }
         "missing" => {
             command.env("RIFTRI_REAL_GIT", scratch.root().join("no-git"));
