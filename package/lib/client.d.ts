@@ -264,7 +264,11 @@ export interface AddOptions {
   branch?: string;
   /** Create a detached worktree instead of a branch. */
   detach?: boolean;
-  /** Commit-ish to start from; defaults to HEAD. */
+  /**
+   * Commit-ish to start from, such as `main`. Defaults to HEAD when `branch`
+   * or `detach` is set; alone, it names an existing branch to check out. A call
+   * with none of `branch`, `detach`, or `revision` is a usage error (exit 2).
+   */
   revision?: string;
   /** Cone-mode sparse directories to include. */
   sparseDir?: string[];

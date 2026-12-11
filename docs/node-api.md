@@ -13,7 +13,8 @@ import { Riftri } from "riftri";
 const riftri = new Riftri({ repository: "/path/to/repo" });
 
 if (await riftri.isOptimizable("../task-1")) {
-  const created = await riftri.worktree.add("../task-1", { branch: "agent/task-1" });
+  // A new branch agent/task-1 starting from main.
+  const created = await riftri.worktree.add("../task-1", { branch: "agent/task-1", revision: "main" });
   console.log(created.backend, created.reused_base);
 }
 ```
@@ -29,7 +30,7 @@ no separate download or path to configure. TypeScript types ship with it.
 | `backends(path?)` | Storage backend capabilities for the volume containing `path` (defaults to the client's working directory) |
 | `isOptimizable(destination)` | `boolean` — the common `doctor` question |
 | `enable()` / `disable()` | Per-repository opt-in |
-| `worktree.add(path, opts)` | Backend, base, `reused_base`, journal path, `metadata` |
+| `worktree.add(path, opts)` — see [options](#worktreeadd-options) | Backend, base, `reused_base`, journal path, `metadata` |
 | `worktree.list()` | `WorktreeInventory` (schema 1) for one state directory (configured or default), with `allocated_bytes` and `metadata` for each worktree |
 | `worktree.list({ allStates: true })` | `AllStatesWorktreeInventory` (schema 2) for the default and all repository-registered state directories, with the owning `state_directory` on each worktree |
 | `worktree.owner(path)` | Managing `state_directory`, or `null` for an unmanaged path; no disk-usage walk |
@@ -41,6 +42,20 @@ no separate download or path to configure. TypeScript types ship with it.
 | `repair()` | Resume or roll back after an interrupted run |
 | `gc({ apply })` | Plan, or reclaim unreferenced bases |
 | `run(args)` | Runs any CLI command and returns its parsed report, or `null` for commands that print human text |
+
+### `worktree.add` options
+
+| Option | Effect |
+| --- | --- |
+| `branch` | Create and check out this new branch (`--branch`) |
+| `detach` | `true` creates a detached worktree (`--detach`) |
+| `revision` | Commit-ish to start from, such as `main`. Defaults to `HEAD` when `branch` or `detach` is set; alone, it names an existing branch to check out |
+| `sparseDir` | Array of repository-relative directories for a cone-mode sparse view (`--sparse-dir`). See [sparse checkout](sparse-checkout.md) for the supported subset and refusals |
+| `meta` | Labels recorded with the worktree (`--meta`), described below |
+
+`branch` and `detach: true` are mutually exclusive. Pass at least one of
+`branch`, `detach: true`, or `revision`: a call with none of them, like one
+with both `branch` and `detach: true`, rejects with `isUsageError` (exit 2).
 
 `worktree.add(path, { meta: { agent: "codex" } })` records labels with the
 worktree. The client passes `--meta=agent=codex` as one argument. The CLI also
