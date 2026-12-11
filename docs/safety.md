@@ -21,9 +21,9 @@ approximate result ([troubleshooting](troubleshooting.md)). Concretely:
 
 - **No silent full copies.** If the destination lacks a supported
   copy-on-write primitive, or a checkout profile cannot be reproduced exactly
-  (custom filters, external attributes, sparse checkout, submodules,
-  non-canonical [Git LFS](git-lfs.md) setups), creation fails before any
-  mutation. Riftri never substitutes an ordinary full checkout unless the
+  (custom filters, external attributes, non-cone
+  [sparse checkout](sparse-checkout.md), submodules, non-canonical
+  [Git LFS](git-lfs.md) setups), creation fails before any mutation. Riftri never substitutes an ordinary full checkout unless the
   user explicitly selects that policy
   ([architecture — safety constraints](architecture.md#safety-constraints)).
 - **Every mutation is journaled.** Add, removal, move, prune, compaction, and

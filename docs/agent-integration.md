@@ -357,8 +357,9 @@ $ riftri worktree compact ../app-auth
 - Riftri's copy-on-write isolation is not a security sandbox. Untrusted agent
   processes still need a container, VM, or OS sandbox; see
   [SECURITY.md](../SECURITY.md).
-- Unsupported checkout configurations (custom filters, sparse checkout,
-  submodules, non-canonical Git LFS setups) fail closed with an explanation
+- Unsupported checkout configurations (custom filters, non-cone
+  [sparse checkout](sparse-checkout.md), submodules, non-canonical Git LFS
+  setups) fail closed with an explanation
   instead of degrading to a full copy.
 - Riftri never edits shell profiles, and interception is off everywhere by
   default: it requires both an explicitly activated process or shell and

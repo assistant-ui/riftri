@@ -215,9 +215,11 @@ required — and exit code `3` separates "we refuse" from "something broke."
 A runner can decide what to do without matching on error text.
 
 **Correctness is checked before mutation, not after.** Configurations Riftri
-cannot reproduce exactly — sparse checkout, submodules, custom filters,
-conditional config includes — stop with an explanation before any state
-exists. The alternative is discovering mid-task that a workspace does not
+cannot reproduce exactly — non-cone
+[sparse checkout](sparse-checkout.md), submodules, custom filters,
+[conditional config includes](troubleshooting.md#conditional-git-configuration-is-rejected)
+with settings outside the identity, signing, SSH, and hook allowlist — stop
+with an explanation before any state exists. The alternative is discovering mid-task that a workspace does not
 match the commit it claims.
 
 **Destructive actions are guarded.** Clean removal refuses a dirty worktree.

@@ -11,8 +11,9 @@ degrading to something approximate.
 ## What Riftri protects
 
 - Unsupported storage or checkout stops creation — no silent full-copy
-  fallback. Sparse checkout, submodules, custom filters, and non-canonical
-  Git LFS setups are refused before any state exists.
+  fallback. Non-cone [sparse checkout](sparse-checkout.md), submodules,
+  custom filters, and non-canonical Git LFS setups are refused before any
+  state exists.
 - Normal removal refuses local changes; forced removal is an explicit
   discard that records an exact content snapshot first and stops if the
   worktree changed after that intent.

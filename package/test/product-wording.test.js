@@ -33,3 +33,29 @@ test("capability wording retains backup guidance and security boundaries", () =>
   assert.match(read("docs/windows-refs.md"), /NTFS is not an optimized backend/);
   assert.match(read("README.md"), /mount-capable namespace or a one-time\nhelper/);
 });
+
+test("checkout refusal lists name only non-cone sparse checkout", () => {
+  // Cone-mode sparse worktrees ship through `--sparse-dir` and inheritance;
+  // only non-cone sparse is refused outright. docs/decisions.md keeps D016's
+  // original wording as history.
+  const prose = (file) => read(file).replace(/^> ?/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\s+/g, " ");
+  for (const file of [
+    "README.md", "website/public/index.md", "docs/safety.md",
+    "website/content/guides/safety.md", "docs/agent-integration.md",
+    "docs/comparison.md", "docs/custom-harness.md", "docs/windows-refs.md",
+    "docs/backend-guarantees.md",
+  ]) {
+    const text = prose(file);
+    assert.doesNotMatch(text, /(?<!non-cone )\bsparse[- ]checkout(?: profile)?, (?:and )?submodules/i, file);
+    assert.doesNotMatch(text, /a repository's own sparse-checkout profile/i, file);
+    assert.match(read(file), /\]\([^)]*sparse-checkout\.md\)|--sparse-dir/, file);
+  }
+  for (const file of ["README.md", "website/public/index.md"]) {
+    assert.match(prose(file), /--sparse-dir.{0,120} inherited from a supported, nonempty cone/, file);
+  }
+  // Conditional includes holding only allowlisted settings are supported.
+  assert.doesNotMatch(prose("docs/custom-harness.md"), /conditional config includes —/);
+  assert.match(read("docs/custom-harness.md"),
+    /\(troubleshooting\.md#conditional-git-configuration-is-rejected\)/);
+});

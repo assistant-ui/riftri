@@ -73,8 +73,9 @@ Invoke-Expression ((riftri shell deactivate powershell) -join [Environment]::New
 
 - NTFS is not an optimized backend and fails closed.
 - The checkout profile remains intentionally strict: canonical local Git LFS
-  objects are supported, while custom filters, sparse checkout, submodules, and
-  external attributes are rejected.
+  objects are supported, while custom filters, non-cone
+  [sparse checkout](sparse-checkout.md), submodules, and external attributes
+  are rejected.
 - A Windows account needs permission to create any symlink present in the tree.
 - Keep important work committed or backed up and use `riftri status` and
   `riftri repair` when diagnosing interrupted lifecycle operations.
