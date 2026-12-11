@@ -107,6 +107,24 @@ test("the libc probe adds no setting where Node has none", () => {
   assert.equal(Object.hasOwn(report, "excludeNetwork"), false);
 });
 
+test("the libc probe runs only on Linux", () => {
+  const report = {
+    excludeNetwork: false,
+    getReport() {
+      throw new Error("non-Linux platforms must not read a diagnostic report");
+    },
+  };
+  for (const [platform, packageName] of [
+    ["darwin", "riftri-darwin-arm64"],
+    ["win32", "riftri-win32-x64"],
+  ]) {
+    const architecture = platform === "darwin" ? "arm64" : "x64";
+    assert.equal(platformKey(platform, architecture, report), `${platform}-${architecture}`);
+    assert.equal(packageNameForPlatform(platform, architecture, report), packageName);
+  }
+  assert.equal(report.excludeNetwork, false);
+});
+
 test("injected reports are read on every probe", () => {
   let calls = 0;
   const report = {
