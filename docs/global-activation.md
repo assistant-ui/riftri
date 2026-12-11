@@ -136,6 +136,11 @@ test filesystem traffic.
   path suffix, such as a basename. Riftri resolves the selector through Git's
   inventory before it selects the lifecycle journal or rejects unsupported options.
   If a suffix matches multiple worktrees, Git's literal-path rules still apply.
+- With an existing directory `parking`, `git worktree move view parking` moves
+  the managed worktree to `parking/view`. The child takes the worktree's
+  registered name even when the command names the source through a symlink.
+  Riftri refuses an existing child, including an empty directory that plain Git
+  can replace on POSIX.
 - Shell aliases and functions named `git` take precedence over `PATH`; Riftri
   cannot intercept them. Use `command git` or remove the alias/function when
   optimized lifecycle handling is required.
