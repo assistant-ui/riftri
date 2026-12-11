@@ -2255,23 +2255,13 @@ pub fn storage_accounting(
             });
         }
     }
-    for (view, (logical_bytes, allocated_bytes, private_bytes)) in
-        views.iter_mut().zip(view_usages(&view_usage_requests)?)
-    {
-        view.logical_bytes = logical_bytes;
-        view.allocated_bytes = allocated_bytes;
-        // An OverlayFS view's private bytes are its upper layer, which is
-        // what its allocated bytes already measure.
-        view.private_bytes = if view.backend == BackendKind::OverlayFs {
-            Some(allocated_bytes)
-        } else {
-            private_bytes
-        };
-    }
-    views.sort_unstable_by(|left, right| left.destination.cmp(&right.destination));
-
-    for base_path in retained_base_paths(&state_directory, UnsafeBaseInventory::Ignore)? {
-        references.entry(base_path).or_default();
+    // Listing retained bases does not depend on the views, so their walks
+    // can share one worker pool; its error is applied after the views'.
+    let retained_bases = retained_base_paths(&state_directory, UnsafeBaseInventory::Ignore);
+    if let Ok(retained_bases) = &retained_bases {
+        for base_path in retained_bases {
+            references.entry(base_path.clone()).or_default();
+        }
     }
     let references = references.into_iter().collect::<Vec<_>>();
     let mut base_usage_requests = Vec::new();
@@ -2288,7 +2278,24 @@ pub fn storage_accounting(
             })
         })
         .collect::<Vec<_>>();
-    let base_usages = tree_usages(&base_usage_requests)?;
+    let (view_results, base_usages) = view_and_base_usages(
+        &view_usage_requests,
+        retained_bases.map(|_| base_usage_requests),
+    )?;
+    for (view, (logical_bytes, allocated_bytes, private_bytes)) in
+        views.iter_mut().zip(view_results)
+    {
+        view.logical_bytes = logical_bytes;
+        view.allocated_bytes = allocated_bytes;
+        // An OverlayFS view's private bytes are its upper layer, which is
+        // what its allocated bytes already measure.
+        view.private_bytes = if view.backend == BackendKind::OverlayFs {
+            Some(allocated_bytes)
+        } else {
+            private_bytes
+        };
+    }
+    views.sort_unstable_by(|left, right| left.destination.cmp(&right.destination));
     let mut bases = Vec::with_capacity(references.len());
     for ((path, reference_count), usage_index) in references.into_iter().zip(base_usage_indices) {
         let (logical_bytes, allocated_bytes) = usage_index
@@ -9441,16 +9448,63 @@ fn tree_usages(requests: &[TreeUsageRequest]) -> Result<Vec<(u64, u64)>, Worktre
 fn view_usages(
     requests: &[TreeUsageRequest],
 ) -> Result<Vec<(u64, u64, Option<u64>)>, WorktreeError> {
-    measure_trees(requests, &|request: &TreeUsageRequest| {
-        let mut private = request.allocated_path.is_none().then_some(0);
-        let (logical_bytes, allocated_bytes) =
-            tree_usage_with_private(&request.path, &mut private)?;
-        let allocated_bytes = match &request.allocated_path {
-            Some(path) => tree_usage(path)?.1,
-            None => allocated_bytes,
-        };
-        Ok((logical_bytes, allocated_bytes, private))
-    })
+    measure_trees(requests, &measure_view_usage)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn measure_view_usage(
+    request: &TreeUsageRequest,
+) -> Result<(u64, u64, Option<u64>), WorktreeError> {
+    let mut private = request.allocated_path.is_none().then_some(0);
+    let (logical_bytes, allocated_bytes) = tree_usage_with_private(&request.path, &mut private)?;
+    let allocated_bytes = match &request.allocated_path {
+        Some(path) => tree_usage(path)?.1,
+        None => allocated_bytes,
+    };
+    Ok((logical_bytes, allocated_bytes, private))
+}
+
+/// Each view's logical, allocated and private bytes, then each base's logical
+/// and allocated bytes.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+type ViewAndBaseUsages = (Vec<(u64, u64, Option<u64>)>, Vec<(u64, u64)>);
+
+/// [`view_usages`] and [`tree_usages`] in one worker pool, so a base walk
+/// overlaps the view walks instead of starting after them. Views come first,
+/// so a view's error is still reported before a base's. When `bases` is an
+/// error (its listing failed), the views are measured alone and their error
+/// wins over the listing's, as when the listing ran after them.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn view_and_base_usages(
+    views: &[TreeUsageRequest],
+    bases: Result<Vec<TreeUsageRequest>, WorktreeError>,
+) -> Result<ViewAndBaseUsages, WorktreeError> {
+    let bases = match bases {
+        Ok(bases) => bases,
+        Err(error) => {
+            view_usages(views)?;
+            return Err(error);
+        }
+    };
+    // Tag each request as a view or a base; views lead the list.
+    let requests = views
+        .iter()
+        .map(|request| (true, request))
+        .chain(bases.iter().map(|request| (false, request)))
+        .collect::<Vec<_>>();
+    let mut usages = measure_trees(&requests, &|&(view, request)| {
+        if view {
+            measure_view_usage(request)
+        } else {
+            measure_tree_usage(request).map(|(logical, allocated)| (logical, allocated, None))
+        }
+    })?;
+    let bases = usages
+        .split_off(views.len())
+        .into_iter()
+        .map(|(logical, allocated, _)| (logical, allocated))
+        .collect();
+    Ok((usages, bases))
 }
 
 /// See [`StorageAccountingReport::saved_bytes`].
@@ -9475,9 +9529,9 @@ fn saved_bytes(bases: &[BaseStorageAccounting], views: &[ViewStorageAccounting])
 
 /// Measure independent trees with a bounded set of workers, in request order.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn measure_trees<T: Send>(
-    requests: &[TreeUsageRequest],
-    measure: &(impl Fn(&TreeUsageRequest) -> Result<T, WorktreeError> + Sync),
+fn measure_trees<R: Sync, T: Send>(
+    requests: &[R],
+    measure: &(impl Fn(&R) -> Result<T, WorktreeError> + Sync),
 ) -> Result<Vec<T>, WorktreeError> {
     const MAX_WORKERS: usize = 4;
 
@@ -9494,10 +9548,10 @@ fn measure_trees<T: Send>(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn scheduled_tree_usages<T: Send>(
-    requests: &[TreeUsageRequest],
+fn scheduled_tree_usages<R: Sync, T: Send>(
+    requests: &[R],
     worker_count: usize,
-    measure: &(impl Fn(&TreeUsageRequest) -> Result<T, WorktreeError> + Sync),
+    measure: &(impl Fn(&R) -> Result<T, WorktreeError> + Sync),
 ) -> Result<Vec<T>, WorktreeError> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     if worker_count == 1 {
@@ -15191,9 +15245,13 @@ mod tests {
             }
         }
         assert!(
-            super::scheduled_tree_usages::<(u64, u64)>(&[], 1, &|_| panic!("empty request"))
-                .unwrap()
-                .is_empty()
+            super::scheduled_tree_usages::<super::TreeUsageRequest, (u64, u64)>(
+                &[],
+                1,
+                &|_| panic!("empty request")
+            )
+            .unwrap()
+            .is_empty()
         );
     }
 
@@ -15722,6 +15780,101 @@ mod tests {
         // the merged view is not measured for them.
         let upper_allocated = tree_usage(&upper).expect("measure upper layer").1;
         assert_eq!(usages[1], (logical, upper_allocated, None));
+    }
+
+    #[test]
+    fn view_and_base_usages_match_separate_measurements() {
+        let fixture = tempdir().expect("combined-usage fixture");
+        let tree = |name: &str, size: usize| {
+            let path = fixture.path().join(name);
+            fs::create_dir_all(path.join("nested")).expect("usage tree");
+            fs::write(path.join("nested").join("file"), vec![b'a'; size]).expect("usage file");
+            path
+        };
+        let request = |path: &Path, allocated_path: Option<PathBuf>| TreeUsageRequest {
+            path: path.to_path_buf(),
+            allocated_path,
+        };
+        let (view, upper) = (tree("view", 12_289), tree("upper", 8_193));
+        let bases = [tree("base-a", 20_481), tree("base-b", 4_097)];
+        let views = [request(&view, None), request(&view, Some(upper))];
+        let bases = bases
+            .iter()
+            .map(|base| request(base, None))
+            .collect::<Vec<_>>();
+        let owned = |requests: &[TreeUsageRequest]| {
+            requests
+                .iter()
+                .map(|request| TreeUsageRequest {
+                    path: request.path.clone(),
+                    allocated_path: request.allocated_path.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+
+        // One view and one base is the common case that used to run serially.
+        for view_count in 0..=views.len() {
+            for base_count in 0..=bases.len() {
+                let (views, bases) = (&views[..view_count], &bases[..base_count]);
+                let combined = super::view_and_base_usages(views, Ok(owned(bases)))
+                    .expect("measure views and bases together");
+                assert_eq!(
+                    combined,
+                    (
+                        super::view_usages(views).expect("measure views"),
+                        super::tree_usages(bases).expect("measure bases"),
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn view_and_base_usages_report_the_view_error_first() {
+        let fixture = tempdir().expect("combined-error fixture");
+        let base = fixture.path().join("base");
+        fs::create_dir(&base).expect("base tree");
+        // A NUL byte makes the walk fail with an error that is not NotFound.
+        let broken = |name: &str| TreeUsageRequest {
+            path: fixture.path().join(format!("{name}\0broken")),
+            allocated_path: None,
+        };
+        let healthy_base = || TreeUsageRequest {
+            path: base.clone(),
+            allocated_path: None,
+        };
+
+        let error = super::view_and_base_usages(
+            &[broken("view")],
+            Ok(vec![healthy_base(), broken("base")]),
+        )
+        .expect_err("a view and a base fail");
+        assert!(error.to_string().contains("view\0broken"), "{error}");
+
+        let error = super::view_and_base_usages(&[], Ok(vec![healthy_base(), broken("base")]))
+            .expect_err("a base fails");
+        assert!(error.to_string().contains("base\0broken"), "{error}");
+
+        // A failed base listing still reports a failed view's error first,
+        // and its own error when every view measures cleanly.
+        let listing = || {
+            Err(super::WorktreeError::InvalidRequest(
+                "base listing failed".into(),
+            ))
+        };
+        let error = super::view_and_base_usages(&[broken("view")], listing())
+            .expect_err("a view and the base listing fail");
+        assert!(error.to_string().contains("view\0broken"), "{error}");
+        assert!(!error.to_string().contains("base listing"), "{error}");
+        let error = super::view_and_base_usages(
+            &[TreeUsageRequest {
+                path: base.clone(),
+                allocated_path: None,
+            }],
+            listing(),
+        )
+        .expect_err("the base listing fails");
+        assert!(error.to_string().contains("base listing failed"), "{error}");
     }
 
     #[test]
