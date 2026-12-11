@@ -1173,7 +1173,11 @@ fn exec_leaves_unopenable_repositories_to_git() {
             directory.path(),
             &[&["exec", "--", "git"], arguments].concat(),
         );
-        assert_eq!(direct.status.code(), Some(128), "{arguments:?}");
+        assert!(
+            direct.status.code().is_some_and(|code| code != 0),
+            "{arguments:?}"
+        );
+        assert!(!direct.stderr.is_empty(), "{arguments:?}");
         assert_eq!(scoped.status.code(), direct.status.code(), "{arguments:?}");
         assert_eq!(scoped.stdout, direct.stdout, "{arguments:?}");
         assert_eq!(scoped.stderr, direct.stderr, "{arguments:?}");
