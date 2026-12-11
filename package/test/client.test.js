@@ -85,6 +85,32 @@ test("the package exposes the client as its main entry point", () => {
   assert.ok(fs.existsSync(path.join(root, manifest.types)), "types file must exist");
 });
 
+test("the Node API methods table covers the public client", () => {
+  const guide = fs.readFileSync(path.join(root, "docs/node-api.md"), "utf8");
+  const table = guide.split(/\r?\n\r?\n/).find((block) => /^\|\s*Method\s*\|/.test(block));
+  assert.ok(table, "docs/node-api.md must have a Method column");
+  const rows = table.trimEnd().split(/\r?\n/).slice(2).map((line) => line.split("|"));
+  const documented = new Set();
+  for (const [, methods] of rows) {
+    for (const [, signature] of methods.matchAll(/`([^`]+)`/g)) {
+      documented.add(signature.split("(")[0]);
+    }
+  }
+
+  const client = new Riftri();
+  const methodsOf = (object) => Object.getOwnPropertyNames(object)
+    .filter((name) => name !== "constructor" && typeof object[name] === "function");
+  assert.deepEqual(documented, new Set([
+    ...methodsOf(Riftri.prototype),
+    ...methodsOf(client),
+    ...methodsOf(client.worktree).map((name) => `worktree.${name}`),
+  ]));
+
+  const allStates = rows.find(([, method]) => method.trim() === "`worktree.list({ allStates: true })`");
+  assert.ok(allStates, "document the allStates: true overload in its own row");
+  assert.match(allStates[2], /\bschema (?:version )?2\b/i);
+});
+
 test("a process-owning harness can resolve the same verified native executable", () => {
   const { execFileSync } = require("node:child_process");
   const output = execFileSync(process.execPath, ["-e", `

@@ -26,33 +26,33 @@ no separate download or path to configure. TypeScript types ship with it.
 | Method | Returns |
 | --- | --- |
 | `doctor({ destination })` | Backend, readiness, blockers. Creates nothing |
+| `backends(path?)` | Storage backend capabilities for the volume containing `path` (defaults to the client's working directory) |
 | `isOptimizable(destination)` | `boolean` — the common `doctor` question |
 | `enable()` / `disable()` | Per-repository opt-in |
 | `worktree.add(path, opts)` | Backend, base, `reused_base`, journal path, `metadata` |
-| `worktree.list()` | Managed worktrees with `allocated_bytes` and `metadata` |
+| `worktree.list()` | `WorktreeInventory` (schema 1) for one state directory (configured or default), with `allocated_bytes` and `metadata` for each worktree |
+| `worktree.list({ allStates: true })` | `AllStatesWorktreeInventory` (schema 2) for the default and all repository-registered state directories, with the owning `state_directory` on each worktree |
 | `worktree.owner(path)` | Managing `state_directory`, or `null` for an unmanaged path; no disk-usage walk |
 | `worktree.inspect(paths)` | Ordered batch of ownership, backend, and mount readiness; no content or disk-usage walk |
 | `worktree.remove(path, { force })` | Refuses a dirty worktree unless forced |
-| `worktree.move` / `compact` / `prune` | Lifecycle operations |
+| `worktree.move(source, destination)` / `worktree.compact(path)` / `worktree.prune()` | Lifecycle operations |
 | `status()` | Bases, totals, pending operations, diagnostics |
 | `history()` | Every worktree recorded, including removed and rolled-back ones, with `created_at` and `ended_at` |
 | `repair()` | Resume or roll back after an interrupted run |
 | `gc({ apply })` | Plan, or reclaim unreferenced bases |
-
-`run(args)` is the escape hatch for anything not wrapped.
+| `run(args)` | Runs any CLI command and returns its parsed report, or `null` for commands that print human text |
 
 `worktree.add(path, { meta: { agent: "codex" } })` records labels with the
-worktree, passed to the CLI as `--meta agent=codex`. `worktree.list()` and
+worktree. The client passes `--meta=agent=codex` as one argument. The CLI also
+accepts `--meta agent=codex` as two arguments. `worktree.list()` and
 `status()` report them in each worktree's `metadata`. See
 [worktree labels](cli.md#worktree-labels) for the rules.
 
-`worktree.owner(path)` always consults the default and every repository-registered
-state directory, even when the client has a `stateDir` configured. A missing or
-invalid registration, ambiguous ownership, or an incomplete operation rejects;
-never turn that error into ordinary-Git cleanup. The result is advisory: pass
-the returned state directory to the lifecycle command, which revalidates under
-its operation lock. The report includes `state_directory_native_hex` so a lossy
-display path need not be used as an identity.
+`worktree.owner(path)` rejects a missing or invalid registration, ambiguous
+ownership, or an incomplete operation. Never turn that error into ordinary-Git
+cleanup. Pass the returned state directory to the lifecycle command, which
+revalidates ownership under its operation lock. The report includes
+`state_directory_native_hex` so a lossy display path need not be used as an identity.
 
 Before resuming persistent workspaces, `worktree.inspect(paths)` can inspect a
 batch with one repository/state discovery pass. It uses the same fail-closed
@@ -133,9 +133,14 @@ try {
 new Riftri({
   repository: "/path/to/repo", // cwd for every command; defaults to process.cwd()
   binary: "/usr/local/bin/riftri", // explicit executable; defaults to the installed platform binary
-  stateDir: "/custom/state", // passed as --state-dir where the command supports it
+  stateDir: "/custom/state", // passed as --state-dir for single-state operations
 });
 ```
+
+`worktree.list({ allStates: true })`, `worktree.owner(path)`, and
+`worktree.inspect(paths)` are repository-wide lookups. They ignore the client's
+`stateDir` and consult the default and repository-registered state directories.
+See the [`riftri worktree list` CLI reference](cli.md#riftri-worktree-list).
 
 ## How it relates to the CLI
 

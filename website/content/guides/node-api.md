@@ -26,10 +26,12 @@ no separate download or path to configure. TypeScript types ship with it.
 | Method | Returns |
 | --- | --- |
 | `doctor({ destination })` | Backend, readiness, blockers. Creates nothing |
+| `backends(path?)` | Storage backend capabilities for the target volume |
 | `isOptimizable(destination)` | `boolean` — the common `doctor` question |
 | `enable()` / `disable()` | Per-repository opt-in |
 | `worktree.add(path, opts)` | Backend, base, `reused_base`, journal path |
-| `worktree.list()` | Managed worktrees with `allocated_bytes` |
+| `worktree.list()` | Schema 1 inventory of one state directory (configured or default), with `allocated_bytes` and `metadata` |
+| `worktree.list({ allStates: true })` | Schema 2 inventory of the default and all repository-registered state directories, with `state_directory` on each worktree |
 | `worktree.remove(path, { force })` | Refuses a dirty worktree unless forced |
 | `worktree.move` / `compact` / `prune` | Lifecycle operations |
 | `status()` | Bases, totals, pending operations, diagnostics |
@@ -37,6 +39,13 @@ no separate download or path to configure. TypeScript types ship with it.
 | `gc({ apply })` | Plan, or reclaim unreferenced bases |
 
 `run(args)` is the escape hatch for anything not wrapped.
+
+The all-states list, `worktree.owner(path)`, and `worktree.inspect(paths)` are
+repository-wide lookups that ignore the client's `stateDir`.
+See the [`riftri worktree list` CLI reference](https://github.com/assistant-ui/riftri/blob/main/docs/cli.md#riftri-worktree-list).
+
+`worktree.add(path, { meta: { agent: "codex" } })` passes the label as
+`--meta=agent=codex`. The CLI also accepts `--meta agent=codex` as two arguments.
 
 ## Errors
 
