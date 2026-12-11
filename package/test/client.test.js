@@ -11,6 +11,7 @@ const {
   RiftriError,
   EXIT_OPERATIONAL,
   EXIT_POLICY,
+  EXIT_USAGE,
 } = require("../lib/client.js");
 
 // The stand-in below is a shell script, which Windows cannot execute directly:
@@ -109,6 +110,51 @@ test("the Node API methods table covers the public client", () => {
   const allStates = rows.find(([, method]) => method.trim() === "`worktree.list({ allStates: true })`");
   assert.ok(allStates, "document the allStates: true overload in its own row");
   assert.match(allStates[2], /\bschema (?:version )?2\b/i);
+});
+
+test("the Node API guide documents every worktree.add option", () => {
+  const guide = fs.readFileSync(path.join(root, "docs/node-api.md"), "utf8");
+  const types = fs.readFileSync(path.join(root, "package/lib/client.d.ts"), "utf8");
+  const body = types.match(/export interface AddOptions \{([\s\S]*?)\n\}/)[1];
+  const declared = new Set([...body.matchAll(/^ {2}(\w+)\?:/gm)].map(([, key]) => key));
+  assert.ok(declared.size > 0, "AddOptions declares its keys");
+
+  const section = guide.split("### `worktree.add` options")[1];
+  assert.ok(section, "docs/node-api.md must have a worktree.add options section");
+  const table = section.split(/\r?\n\r?\n/).find((block) => /^\|\s*Option\s*\|/.test(block));
+  assert.ok(table, "the options section must have an Option column");
+  const documented = new Set(table.trimEnd().split(/\r?\n/).slice(2)
+    .map((line) => line.split("|")[1].trim().replace(/^`|`$/g, "")));
+  assert.deepEqual(documented, declared);
+
+  // The usage-error rule and how to start from another branch or go sparse.
+  assert.match(section, /`branch` and `detach: true` are mutually exclusive/);
+  assert.match(section, /isUsageError.*\(exit 2\)/s);
+  assert.match(section, /\(sparse-checkout\.md\)/);
+  assert.match(guide, /worktree\.add\("\.\.\/task-1", \{ branch: "agent\/task-1", revision: "main" \}\)/);
+});
+
+test("worktree.add without branch, detach, or revision is a usage error", async (t) => {
+  // The guide promises exit 2 here; the parser rejects it before any
+  // repository lookup, so the scratch directory needs no Git repository.
+  const binary = path.join(root, "target/debug", onWindows ? "riftri.exe" : "riftri");
+  const riftri = new Riftri({ repository: scratch(t), binary });
+  for (const options of [{}, { branch: "topic", detach: true }]) {
+    await assert.rejects(riftri.worktree.add("../task", options), (error) => {
+      assert.equal(error.exitCode, EXIT_USAGE, JSON.stringify(options));
+      assert.equal(error.isUsageError, true);
+      return true;
+    });
+  }
+});
+
+test("the public Node guide keeps up with the full reference", () => {
+  const guide = fs.readFileSync(path.join(root, "website/content/guides/node-api.md"), "utf8");
+  for (const name of ["`worktree.owner(path)`", "`worktree.inspect(paths)`", "`history()`", "`metadata`", "isStorageFull"]) {
+    assert.ok(guide.includes(name), `website/content/guides/node-api.md: ${name}`);
+  }
+  const addRow = guide.split(/\r?\n/).find((line) => line.startsWith("| `worktree.add("));
+  assert.match(addRow, /`metadata`/, "worktree.add returns metadata");
 });
 
 test("a process-owning harness can resolve the same verified native executable", () => {
