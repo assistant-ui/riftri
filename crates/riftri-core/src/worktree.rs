@@ -5040,6 +5040,13 @@ fn perform_add(
         )?;
     }
 
+    // Git's index refresh, in the reset below or in the clean check for an
+    // LFS add, reads every file in the view on one thread, and on macOS a
+    // fresh clone has none of its data cached. Read the files on several
+    // threads meanwhile, in Git's order, so Git mostly finds them in memory.
+    // Git still reads and hashes every file. Returning early drops this,
+    // which stops the reads and waits for them.
+    let prefetch = riftri_storage::TreePrefetch::start(destination);
     if sparse_directories.is_empty() {
         if lfs_objects.is_empty() {
             git.synchronize_worktree_index(destination)?;
@@ -5073,6 +5080,7 @@ fn perform_add(
             destination.display()
         )));
     }
+    prefetch.finish();
     // `clean-verified` is taken in memory only: `active` is the next durable
     // write. No work separates the two, and every journal reader, recovery
     // included, treats a journal at `clean-verified` exactly like one at

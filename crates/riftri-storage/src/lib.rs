@@ -9,11 +9,65 @@ use thiserror::Error;
 mod exact_copy;
 #[cfg(any(test, target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod parallel;
+#[cfg(target_os = "macos")]
+mod prefetch;
 mod private_size;
 #[cfg(unix)]
 mod tree_removal;
 
 pub use private_size::private_data_bytes;
+
+/// What a [`TreePrefetch`] read before it was finished.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PrefetchSummary {
+    /// Regular files read.
+    pub files: u64,
+    /// Bytes read across those files.
+    pub bytes: u64,
+}
+
+/// Reads every regular file under a tree on background threads, in Git's
+/// index order, while the caller runs Git commands that read the same files,
+/// such as the index refresh in a new view. Nothing in the tree changes, and
+/// anything that cannot be listed or opened is skipped.
+///
+/// On macOS, an APFS clone starts with none of its base's file data cached, so
+/// this reads on as many threads as file clones use, up to 1 GiB in total.
+/// Elsewhere it reads nothing. Finishing or dropping it stops the reads and
+/// waits for its threads.
+pub struct TreePrefetch {
+    #[cfg(target_os = "macos")]
+    inner: prefetch::Prefetch,
+}
+
+impl TreePrefetch {
+    #[cfg(target_os = "macos")]
+    pub fn start(path: &Path) -> Self {
+        Self {
+            inner: prefetch::Prefetch::start(
+                path,
+                parallel::file_clone_parallelism(),
+                prefetch::BUDGET_BYTES,
+            ),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn start(_path: &Path) -> Self {
+        Self {}
+    }
+
+    /// Stop reading and wait for the background threads.
+    #[cfg(target_os = "macos")]
+    pub fn finish(self) -> PrefetchSummary {
+        self.inner.finish()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn finish(self) -> PrefetchSummary {
+        PrefetchSummary::default()
+    }
+}
 
 /// Grant what deleting the directory tree at `path` needs, without deleting
 /// anything. Symlinks are never followed or changed.
