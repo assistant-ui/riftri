@@ -2348,19 +2348,15 @@ impl Git {
         }
         let output = self.run(Some(worktree), &["sparse-checkout", "list"])?;
         let mut directories = Vec::new();
-        for line in output.stdout.split(|byte| *byte == b'\n') {
-            let line = trim_line_endings(line);
+        for line in output.stdout.split_inclusive(|byte| *byte == b'\n') {
+            let line = line
+                .strip_suffix(b"\r\n")
+                .or_else(|| line.strip_suffix(b"\n"))
+                .unwrap_or(line);
             if line.is_empty() {
                 continue;
             }
-            directories.push(
-                std::str::from_utf8(line)
-                    .map_err(|error| GitError::InvalidOutput {
-                        context: "git sparse-checkout list",
-                        detail: error.to_string(),
-                    })?
-                    .to_owned(),
-            );
+            directories.push(parse_sparse_directory(line)?);
         }
         Ok(SparseCheckoutState {
             enabled: true,
@@ -3471,6 +3467,52 @@ fn utf8_line(bytes: &[u8], context: &'static str) -> Result<String, GitError> {
             detail: error.to_string(),
         })?;
     Ok(value.to_owned())
+}
+
+fn parse_sparse_directory(line: &[u8]) -> Result<String, GitError> {
+    const CONTEXT: &str = "git sparse-checkout list";
+    let bytes = if let Some(quoted) = line.strip_prefix(b"\"") {
+        let invalid = || GitError::InvalidOutput {
+            context: CONTEXT,
+            detail: "expected a complete C-quoted directory name".to_owned(),
+        };
+        let mut input = quoted
+            .strip_suffix(b"\"")
+            .ok_or_else(invalid)?
+            .iter()
+            .copied();
+        let mut decoded = Vec::with_capacity(input.len());
+        while let Some(byte) = input.next() {
+            decoded.push(match byte {
+                b'"' => return Err(invalid()),
+                b'\\' => match input.next().ok_or_else(invalid)? {
+                    escaped @ (b'"' | b'\\') => escaped,
+                    b'a' => 0x07,
+                    b'b' => 0x08,
+                    b't' => b'\t',
+                    b'n' => b'\n',
+                    b'v' => 0x0b,
+                    b'f' => 0x0c,
+                    b'r' => b'\r',
+                    high @ b'0'..=b'3' => match (input.next(), input.next()) {
+                        (Some(mid @ b'0'..=b'7'), Some(low @ b'0'..=b'7')) => {
+                            (high - b'0') * 64 + (mid - b'0') * 8 + (low - b'0')
+                        }
+                        _ => return Err(invalid()),
+                    },
+                    _ => return Err(invalid()),
+                },
+                byte => byte,
+            });
+        }
+        decoded
+    } else {
+        line.to_vec()
+    };
+    String::from_utf8(bytes).map_err(|error| GitError::InvalidOutput {
+        context: CONTEXT,
+        detail: error.to_string(),
+    })
 }
 
 /// Parse the object directory followed by the object format from one

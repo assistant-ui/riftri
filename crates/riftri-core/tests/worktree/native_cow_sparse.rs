@@ -482,6 +482,46 @@ fn compact(repository: &Path, destination: &Path, state: &Path) -> Result<(), St
     .map_err(|error| error.to_string())
 }
 
+#[test]
+fn compact_and_inherited_add_preserve_a_quoted_cone() {
+    let fixture = tempdir().expect("fixture directory");
+    let repository = sparse_fixture_repository(fixture.path());
+    git(&repository, &["config", "core.quotePath", "true"]);
+    for (dir, file) in [("café", "a"), ("plain", "b")] {
+        fs::create_dir(repository.join(dir)).expect("create directory");
+        fs::write(repository.join(dir).join(file), file).expect("write file");
+    }
+    git(&repository, &["add", "--", "café", "plain"]);
+    git(
+        &repository,
+        &["commit", "--quiet", "-m", "add cone fixtures"],
+    );
+
+    let state = fixture.path().join("state");
+    let add_detached = |repository: &Path, destination: &Path, sparse_directories| {
+        add_worktree(AddWorktreeRequest {
+            repository: repository.to_owned(),
+            destination: destination.to_owned(),
+            revision: OsString::from("HEAD"),
+            mode: WorktreeMode::Detached,
+            state_dir: Some(state.clone()),
+            sparse_directories,
+        })
+        .expect("add detached worktree")
+    };
+    let view = fixture.path().join("v");
+    add_detached(&repository, &view, vec!["café".to_owned()]);
+    compact(&repository, &view, &state).expect("compact the quoted cone");
+    let inherited = fixture.path().join("w");
+    add_detached(&view, &inherited, vec![]);
+
+    for worktree in [&view, &inherited] {
+        assert!(worktree.join("café/a").is_file());
+        assert!(!worktree.join("plain/b").exists());
+        assert_clean(worktree);
+    }
+}
+
 // Compaction rebuilds a view from the profile it was created with, so it can
 // run for a sparse worktree that still holds that profile. It used to refuse
 // every sparse worktree outright, leaving no way to reclaim their storage.
