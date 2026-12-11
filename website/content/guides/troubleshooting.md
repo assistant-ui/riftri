@@ -19,9 +19,19 @@ On Linux, a runtime error can mean the wrong glibc/musl binary; rerun the
 ## Unsupported storage or checkout
 
 Check [filesystem compatibility](filesystem-compatibility.md). Custom
-filters, submodules, or checkout hooks also block creation; do not disable a
-needed hook — use ordinary Git outside interception. Missing LFS objects:
+filters and submodules also block creation. Missing LFS objects:
 [Git LFS](git-lfs.md). Partial checkout: [sparse directories](sparse-checkout.md).
+
+## A checkout hook
+
+Riftri runs your `post-checkout` hook after creating a worktree, honoring
+`core.hooksPath` (husky included). If the hook fails, the worktree is kept
+and the command exits with the hook's code, as with `git worktree add`.
+
+Only a `core.hooksPath` Riftri cannot read as a path, or a `hook.<name>.event`
+registration for `post-checkout`, `post-index-change`, or
+`reference-transaction`, blocks creation. Do not disable the hook; run
+`RIFTRI_BYPASS=1 git worktree add` instead.
 
 ## Git is not using Riftri
 

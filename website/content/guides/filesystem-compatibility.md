@@ -22,8 +22,9 @@ volume.
 
 ## Repository features matter too
 
-- Custom checkout filters, submodules, required checkout hooks, and external
-  attributes can block optimization.
+- Custom checkout filters, submodules, and external attributes can block
+  optimization. A `post-checkout` hook does not; Riftri runs it, as
+  [troubleshooting](troubleshooting.md) explains.
 - [Git LFS](git-lfs.md) and [sparse checkout](sparse-checkout.md) have
   specific limits.
 - File names that collide on the destination filesystem, including some case

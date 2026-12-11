@@ -167,3 +167,18 @@ test("homepage links to the docs site and builds stage canonical content", () =>
   for (const name of ["dev", "build"]) assert.match(scripts[name], /^pnpm run stage && farm/);
   assert.match(fs.readFileSync(path.join(root, "website/src/app/page.tsx"), "utf8"), /href="\/docs">Docs/);
 });
+
+test("public guides match the reference on which checkout hooks block creation", () => {
+  const guide = (name) => fs.readFileSync(path.join(root, "website/content/guides", name), "utf8");
+  // Riftri runs post-checkout itself, so neither Git LFS's hook nor a
+  // resolvable core.hooksPath belongs under "What can block it".
+  const lfsBlockers = guide("git-lfs.md").split("## What can block it")[1];
+  assert.doesNotMatch(lfsBlockers.split(/\n\n/)[1], /post-checkout|hooksPath/);
+  assert.match(lfsBlockers, /Riftri runs it/);
+  assert.doesNotMatch(guide("troubleshooting.md"), /checkout hooks also block creation/);
+  for (const blocker of ["hook.<name>.event", "post-index-change", "reference-transaction", "RIFTRI_BYPASS=1 git worktree add"]) {
+    assert.ok(guide("troubleshooting.md").includes(blocker), blocker);
+  }
+  assert.doesNotMatch(guide("filesystem-compatibility.md"), /required checkout hooks/);
+  assert.match(guide("cli.md"), /`status`, `history`, `repair`/);
+});
