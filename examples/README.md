@@ -16,7 +16,7 @@ which is the one that handles not having either.
 | --- | --- |
 | [basic-runner](basic-runner/) | The core loop: recover, create, work, remove, collect. **Start here.** |
 | [fallback-detection](fallback-detection/) | Use Riftri as your default layer, fall back to plain Git when it is unavailable |
-| [parallel-tasks](parallel-tasks/) | Many workspaces at once, and what base sharing actually saves |
+| [parallel-tasks](parallel-tasks/) | Create worktrees concurrently and report their private bytes and savings |
 | [wrapped-agent](wrapped-agent/) | Optimizing an agent you do not control, without changing it |
 
 [`lib/riftri.mjs`](lib/riftri.mjs) is the shared client the examples use. It is
@@ -37,8 +37,8 @@ installed at all, the runner uses plain `git worktree add` and keeps going.
 Both paths produce a real worktree. This is what makes Riftri safe to adopt as
 a default rather than a requirement.
 
-**parallel-tasks** — six concurrent adds, one of which materializes the
-immutable base while the rest reuse it. Per-base locks handle the
+**parallel-tasks** — five concurrent adds by default. On a fresh run, one
+materializes the immutable base while the rest reuse it. Per-base locks handle
 coordination, so the example has no locking of its own. It retries only
 `worktree-busy`, which is the one failure where waiting helps, and never
 retries a policy refusal, which is deterministic.
@@ -52,9 +52,21 @@ no prompt, plugin, or configuration.
 ## Reading the output
 
 `worktree add --json` reports the backend, whether an existing base was
-reused, and the journal path. `worktree list --json` reports
-`allocated_bytes` and `logical_bytes` per worktree — the difference between
-them is what copy-on-write saved.
+reused, and the journal path. Before cleanup, `parallel-tasks` reads one
+`status --json` report and prints totals for all active worktrees in the
+selected state directory, including any that were already there. When
+`counts_complete` is false, the totals cover only the worktrees status could
+report.
+
+- The sum of `allocated_bytes` is gross worktree allocation. Each native clone
+  counts shared blocks in full.
+- The sum of `private_bytes` counts file data unique to each worktree.
+- The top-level `saved_bytes` compares the worktrees with one plain checkout
+  each, counting each base in use once. A negative value means the worktrees
+  and their bases cost more.
+
+If any worktree's private bytes are unavailable, both private bytes and savings
+display as `unknown`. See the [status reference](../docs/cli.md#riftri-status-options-repository).
 
 ## Related
 

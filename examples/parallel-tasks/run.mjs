@@ -49,6 +49,16 @@ async function pool(items, limit, worker) {
   return results;
 }
 
+function sumBytes(worktrees, field) {
+  let total = 0;
+  for (const worktree of worktrees) {
+    const bytes = worktree[field];
+    if (bytes == null) return "unknown";
+    total += bytes;
+  }
+  return total;
+}
+
 async function main() {
   await riftri(["repair"], { cwd: repository });
 
@@ -73,13 +83,18 @@ async function main() {
   const reused = created.filter((r) => r.ok).length - 1;
   console.log(`bases materialized: 1, reused: ${Math.max(reused, 0)}`);
 
-  // What did it actually cost? Riftri reports real allocation per worktree.
-  const inventory = await riftri(["worktree", "list"], { cwd: repository });
-  const total = (inventory?.worktrees ?? []).reduce(
-    (sum, w) => sum + (w.allocated_bytes ?? 0),
-    0,
+  const { state_directory, worktrees, saved_bytes, counts_complete } = await riftri(["status"], {
+    cwd: repository,
+  });
+  const scope = counts_complete ? "Totals for all" : "Partial totals for reported";
+  console.log(
+    `${scope} active worktrees (${worktrees.length}) in state directory ${state_directory}`,
   );
-  console.log(`${inventory?.worktrees?.length ?? 0} managed worktrees, ${total} bytes allocated`);
+  console.log(
+    `  allocated_bytes=${sumBytes(worktrees, "allocated_bytes")} (gross worktree allocation)`,
+  );
+  console.log(`  private_bytes=${sumBytes(worktrees, "private_bytes")}`);
+  console.log(`  saved_bytes=${saved_bytes ?? "unknown"} (vs. one plain checkout per worktree)`);
 
   await pool(created.filter((r) => r.ok), concurrency, async ({ destination }) => {
     await riftri(["worktree", "remove", destination], { cwd: repository });
