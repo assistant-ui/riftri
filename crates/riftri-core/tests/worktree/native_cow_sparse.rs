@@ -452,6 +452,85 @@ fn an_add_from_inside_a_sparse_worktree_inherits_its_cone() {
     assert!(!result.base_path.join("b").exists());
 }
 
+// The sparse keys are Git booleans. `yes` turns sparse checkout on exactly as
+// `true` does, so the cone is still inherited rather than refused as non-cone.
+#[test]
+fn an_add_from_a_sparse_worktree_reads_sparse_checkout_as_a_git_boolean() {
+    let fixture = tempdir().expect("fixture directory");
+    let repository = sparse_fixture_repository(fixture.path());
+    let state = fixture.path().join("state");
+    let sparse = fixture.path().join("sparse");
+    add(&repository, &sparse, &state, "feature/sparse", &["a"]).expect("create sparse worktree");
+    git(
+        &sparse,
+        &["config", "--worktree", "core.sparseCheckout", "yes"],
+    );
+    assert_eq!(git(&sparse, &["sparse-checkout", "list"]), "a\n");
+
+    let inherited = fixture.path().join("inherited");
+    add(&sparse, &inherited, &state, "feature/inherited", &[])
+        .expect("core.sparseCheckout=yes is cone-mode sparse checkout");
+    assert!(inherited.join("a/file.txt").is_file());
+    assert!(!inherited.join("b").exists());
+    assert_clean(&inherited);
+    assert_eq!(git(&inherited, &["sparse-checkout", "list"]), "a\n");
+}
+
+/// Every tracked path with its bytes, so two checkouts can be compared whole.
+fn checkout_contents(root: &Path) -> Vec<(String, Vec<u8>)> {
+    git(root, &["ls-files", "-z"])
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            let bytes = fs::read(root.join(path)).expect("read checked-out file");
+            (path.to_owned(), bytes)
+        })
+        .collect()
+}
+
+// Sparse checkout that Git reads as off leaves a full checkout, whatever the
+// spelling and whatever the cone key says, so Riftri must not refuse it.
+#[test]
+fn sparse_checkout_that_git_reads_as_off_gives_a_full_checkout() {
+    for settings in [
+        &[("core.sparseCheckout", "no")][..],
+        &[
+            ("core.sparseCheckout", "false"),
+            ("core.sparseCheckoutCone", "true"),
+        ][..],
+    ] {
+        let fixture = tempdir().expect("fixture directory");
+        let repository = sparse_fixture_repository(fixture.path());
+        for (key, value) in settings {
+            git(&repository, &["config", key, value]);
+        }
+        let state = fixture.path().join("state");
+        let destination = fixture.path().join("full");
+        add(&repository, &destination, &state, "feature/full", &[])
+            .unwrap_or_else(|error| panic!("{settings:?} must not be refused: {error}"));
+        assert_clean(&destination);
+
+        let by_git = fixture.path().join("by-git");
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "feature/by-git",
+                by_git.to_str().expect("utf-8 path"),
+            ],
+        );
+        assert!(destination.join("b/file.txt").is_file(), "{settings:?}");
+        assert_eq!(
+            checkout_contents(&destination),
+            checkout_contents(&by_git),
+            "{settings:?}"
+        );
+    }
+}
+
 // An explicit selection is a deliberate override, not a refinement of whatever
 // the surrounding worktree happens to select.
 #[test]

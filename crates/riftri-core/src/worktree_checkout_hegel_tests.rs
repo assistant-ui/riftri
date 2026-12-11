@@ -445,7 +445,10 @@ const POLICY_HAZARDS: &[PolicyHazard] = &[
         Some(Blocker::EffectiveAttributes),
     ),
     PolicyHazard::Config("core.sparsecheckout", "true", Some(Blocker::SparseCheckout)),
+    PolicyHazard::Config("core.sparsecheckout", "yes", Some(Blocker::SparseCheckout)),
+    PolicyHazard::Config("core.sparsecheckout", "1", Some(Blocker::SparseCheckout)),
     PolicyHazard::Config("core.sparsecheckout", "false", None),
+    PolicyHazard::Config("core.sparsecheckout", "no", None),
     PolicyHazard::Config(
         "core.sparsecheckoutcone",
         "true",
@@ -503,13 +506,22 @@ fn checkout_policy_blocks_exactly_the_documented_hazards(tc: TestCase) {
         }
     }
     // Later picks of one key or file replace earlier ones, as in Git.
+    let blocker_for = |key: &str, value: &str| {
+        POLICY_HAZARDS.iter().find_map(|hazard| match hazard {
+            PolicyHazard::Config(k, v, blocker) if *k == key && *v == value => *blocker,
+            _ => None,
+        })
+    };
+    // Git applies no sparse patterns while core.sparseCheckout is off, so the
+    // cone key alone cannot change checkout bytes.
+    let sparse_is_on = config
+        .get("core.sparsecheckout")
+        .is_some_and(|value| blocker_for("core.sparsecheckout", value).is_some());
     for (key, value) in &config {
         git(&fixture.repository, &["config", key, value]);
-        let blocker = POLICY_HAZARDS.iter().find_map(|hazard| match hazard {
-            PolicyHazard::Config(k, v, blocker) if k == key && v == value => Some(*blocker),
-            _ => None,
-        });
-        if let Some(blocker) = blocker.flatten() {
+        let blocker =
+            blocker_for(key, value).filter(|_| *key != "core.sparsecheckoutcone" || sparse_is_on);
+        if let Some(blocker) = blocker {
             expected.insert(blocker.as_str());
         }
     }
@@ -520,22 +532,22 @@ fn checkout_policy_blocks_exactly_the_documented_hazards(tc: TestCase) {
         }
     }
     let info = fixture.repository.join(".git/info/attributes");
-    match info_attributes {
+    let info_is_unsafe = match info_attributes {
         Some(PolicyHazard::InfoAttributes(content)) => {
             fs::write(&info, content).unwrap();
-            if !content.is_empty() {
-                expected.insert(Blocker::EffectiveAttributes.as_str());
-            }
+            !content.is_empty()
         }
         Some(PolicyHazard::InfoAttributesSymlink) => {
             std::os::unix::fs::symlink("/dev/null", &info).unwrap();
-            expected.insert(Blocker::EffectiveAttributes.as_str());
+            true
         }
-        _ => {}
-    }
+        _ => false,
+    };
     // An unsafe `info/attributes` file stops the attribute queries, so the
     // in-tree attributes are never evaluated; the add is refused either way.
-    if expected.contains(Blocker::EffectiveAttributes.as_str()) {
+    // Other effective-attribute hazards, such as core.attributesfile, do not.
+    if info_is_unsafe {
+        expected.insert(Blocker::EffectiveAttributes.as_str());
         expected.remove(Blocker::InTreeAttributes.as_str());
     }
     let commit = fixture.commit("main", &tree);

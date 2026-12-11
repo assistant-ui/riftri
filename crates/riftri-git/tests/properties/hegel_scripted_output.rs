@@ -299,33 +299,60 @@ fn sparse_directory_rejects_malformed_quoted_records() {
     }
 }
 
-#[hegel::test(test_cases = 40)]
+#[hegel::test(test_cases = 60)]
 fn sparse_state_is_enabled_only_by_a_true_setting(tc: TestCase) {
-    let setting = || {
-        gs::optional(gs::sampled_from(vec![
-            "true", "TRUE", "True", "false", "", "1",
-        ]))
-    };
+    // Each record form with the boolean Git reads from it, per git-config(1):
+    // `None` is a value Git itself rejects. The empty `\n\0` value is false,
+    // but the implicit form — a bare key, `key\0` — is true.
+    const SETTINGS: &[(&str, Option<bool>)] = &[
+        ("\ntrue", Some(true)),
+        ("\nTRUE", Some(true)),
+        ("\nyes", Some(true)),
+        ("\non", Some(true)),
+        ("\n1", Some(true)),
+        ("\n2", Some(true)),
+        ("", Some(true)),
+        ("\nfalse", Some(false)),
+        ("\nno", Some(false)),
+        ("\noff", Some(false)),
+        ("\n0", Some(false)),
+        ("\n", Some(false)),
+        ("\nmaybe", None),
+    ];
+    let setting = || gs::optional(gs::sampled_from(SETTINGS.to_vec()));
     let (sparse, cone) = (tc.draw(setting()), tc.draw(setting()));
     let mut reply = Vec::new();
-    for (key, value) in [
+    for (key, setting) in [
         ("core.sparsecheckout", sparse),
         ("core.sparsecheckoutcone", cone),
     ] {
-        if let Some(value) = value {
-            reply.extend(format!("{key}\n{value}\0").into_bytes());
+        if let Some((record, _)) = setting {
+            reply.extend(format!("{key}{record}\0").into_bytes());
         }
     }
     // An empty reply with exit 0 is still a reply: nothing is configured.
     let state = with_reply(0, &reply, |git, fixture| {
         git.sparse_checkout_state(&fixture.repository())
-    })
-    .expect("well-formed configuration records");
+    });
 
-    let on = |value: Option<&str>| value.is_some_and(|value| value.eq_ignore_ascii_case("true"));
-    assert_eq!(state.enabled, on(sparse));
-    assert_eq!(state.cone, on(sparse) && on(cone));
-    assert_eq!(state.directories.is_empty(), !state.cone);
+    // Unset is off. Git never reads the cone key while sparse checkout is off.
+    let read = |setting: Option<(&str, Option<bool>)>| setting.map_or(Some(false), |(_, on)| on);
+    let expected = read(sparse).and_then(|enabled| {
+        if enabled {
+            read(cone).map(|cone| (true, cone))
+        } else {
+            Some((false, false))
+        }
+    });
+    match expected {
+        None => assert!(is_invalid_output(&state), "{state:?}"),
+        Some((enabled, cone)) => {
+            let state = state.expect("well-formed configuration records");
+            assert_eq!(state.enabled, enabled);
+            assert_eq!(state.cone, cone);
+            assert_eq!(state.directories.is_empty(), !state.cone);
+        }
+    }
 }
 
 #[hegel::test(test_cases = 40)]

@@ -30,6 +30,15 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- `core.sparseCheckout` and `core.sparseCheckoutCone` are now read with Git's
+  boolean rules, so `yes`, `on`, `1`, and a bare key are on and `no`, `off`,
+  `0`, and an empty value are off. Before, only the literal `true` turned
+  sparse checkout on and only `false` was accepted as off: an add or
+  compaction was refused for ordinary full-checkout config such as
+  `core.sparseCheckout=no`, or `core.sparseCheckoutCone=true` while sparse
+  checkout is off, and a cone worktree set to `core.sparseCheckout=yes` was
+  refused as non-cone. Non-cone sparse checkout and values Git itself rejects
+  are still refused.
 - With activation enabled, `git worktree move view parking` now moves a managed
   worktree to `parking/view` when `parking` is an existing directory and the
   child path is free.
