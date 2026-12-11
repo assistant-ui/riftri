@@ -2390,6 +2390,8 @@ impl HistoryStore {
     /// harmless: readers keep one record per operation.
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     pub fn append(&self, records: &[HistoryRecord]) -> Result<(), JournalError> {
+        use std::io::{Read, Seek, SeekFrom};
+
         use fs2::FileExt;
 
         if records.is_empty() {
@@ -2428,6 +2430,20 @@ impl HistoryStore {
         // Concurrent collectors append whole lines, never interleaved ones.
         file.lock_exclusive()
             .map_err(|source| io("lock Riftri history", &self.path, source))?;
+        // Keep an interrupted line from swallowing the first record of this batch.
+        let len = file
+            .seek(SeekFrom::End(0))
+            .map_err(|source| io("seek Riftri history", &self.path, source))?;
+        if len > 0 {
+            let mut last = [0];
+            file.seek(SeekFrom::End(-1))
+                .and_then(|_| file.read_exact(&mut last))
+                .map_err(|source| io("read Riftri history tail", &self.path, source))?;
+            if last[0] != b'\n' {
+                file.write_all(b"\n")
+                    .map_err(|source| io("append Riftri history", &self.path, source))?;
+            }
+        }
         file.write_all(&lines)
             .map_err(|source| io("append Riftri history", &self.path, source))?;
         crate::durability::sync_full(&file)
@@ -2811,9 +2827,19 @@ mod tests {
             .unwrap()
             .write_all(b"{\"format_version\":1,\"operation_id\"")
             .expect("tear the last line");
+        let torn = store.load().expect("load history before the next append");
+        assert_eq!(torn.records.len(), 2, "{torn:?}");
+        assert_eq!(torn.issues.len(), 1, "{torn:?}");
+        assert!(torn.issues[0].reason.starts_with("line 4:"), "{torn:?}");
+
+        let third =
+            HistoryRecord::for_retired_add(&add("third", "/third"), HistoryOutcome::Removed, None);
+        store
+            .append(std::slice::from_ref(&third))
+            .expect("append after torn line");
 
         let load = store.load().expect("load history");
-        assert_eq!(load.records.len(), 2, "{load:?}");
+        assert_eq!(load.records.len(), 3, "{load:?}");
         assert_eq!(load.records[0].operation_id, "first");
         assert_eq!(load.records[0].destination, Path::new("/first"));
         assert_eq!(
@@ -2827,6 +2853,7 @@ mod tests {
             Some("remove-1")
         );
         assert_eq!(load.records[1].outcome, HistoryOutcome::RolledBack);
+        assert_eq!(load.records[2].destination, Path::new("/third"));
         assert_eq!(load.issues.len(), 1, "{load:?}");
         assert!(load.issues[0].reason.starts_with("line 4:"), "{load:?}");
 
@@ -2834,10 +2861,8 @@ mod tests {
         std::fs::remove_file(store.path()).unwrap();
         symlink("/etc/hostname", store.path()).unwrap();
         assert!(store.append(&[]).is_ok(), "an empty append touches nothing");
-        let refused =
-            HistoryRecord::for_retired_add(&add("third", "/third"), HistoryOutcome::Removed, None);
         assert!(matches!(
-            store.append(&[refused]),
+            store.append(&[third]),
             Err(JournalError::InvalidRecord { .. })
         ));
         assert_eq!(store.load().unwrap().issues.len(), 1);
