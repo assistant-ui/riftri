@@ -21,6 +21,14 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   On a 9,394-file assistant-ui tree, the step of a cached APFS add that runs it
   fell from a 0.52 s to a 0.43 s median over 12 interleaved pairs. The same
   trees are flagged for the destination probe as before.
+- On Linux, the npm launcher and the Node SDK read the glibc version from a
+  diagnostic report with `process.report.excludeNetwork` set, then restore the
+  setting, and a process reads its own report only once. On Node 20.18.3,
+  22.12.0 and later, this skips the synchronous reverse DNS lookup for each
+  socket open on the probing thread. Calling the probe directly with 500 open
+  loopback connections on Node 22.13 (measured on macOS), the first probe fell
+  from a 3.7 s to a 0.03 s median over five runs. The glibc
+  2.34 floor and its error message are unchanged.
 
 ### Fixed
 
