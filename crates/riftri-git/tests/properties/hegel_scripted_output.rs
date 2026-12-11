@@ -208,8 +208,8 @@ fn a_git_directory_maps_to_its_first_live_checkout_or_to_none(tc: TestCase) {
 }
 
 #[hegel::test(test_cases = 40)]
-fn sparse_directories_are_the_non_empty_lines_git_lists(tc: TestCase) {
-    let lines: Vec<Vec<u8>> = tc.draw(
+fn sparse_directories_round_trip_through_gits_quoting(tc: TestCase) {
+    let names: Vec<Vec<u8>> = tc.draw(
         gs::vecs(hegel::one_of!(
             gs::sampled_from(vec![
                 b"".to_vec(),
@@ -217,6 +217,7 @@ fn sparse_directories_are_the_non_empty_lines_git_lists(tc: TestCase) {
                 b"nested/directory".to_vec(),
                 b"sp ace".to_vec(),
                 "é雪".as_bytes().to_vec(),
+                b"double\"quote".to_vec(),
                 b"\xff".to_vec(),
             ]),
             gs::binary().max_size(4)
@@ -224,26 +225,36 @@ fn sparse_directories_are_the_non_empty_lines_git_lists(tc: TestCase) {
         .max_size(4),
     );
     let ending = tc.draw(gs::sampled_from(vec!["\n", "\r\n"]));
-    let reply = lines
-        .iter()
-        .flat_map(|line| [line, ending.as_bytes()].concat())
-        .collect::<Vec<_>>();
+    let quote_path = tc.draw(gs::booleans());
+    let mut reply = Vec::new();
+    for name in &names {
+        if name.iter().any(|&b| {
+            b.is_ascii_control() || matches!(b, b'"' | b'\\') || (quote_path && !b.is_ascii())
+        }) {
+            reply.push(b'"');
+            for &b in name {
+                match b {
+                    b'"' | b'\\' => reply.extend([b'\\', b]),
+                    b' '..=b'~' => reply.push(b),
+                    _ if !quote_path && !b.is_ascii() => reply.push(b),
+                    _ => reply.extend(format!("\\{b:03o}").bytes()),
+                }
+            }
+            reply.push(b'"');
+        } else {
+            reply.extend(name);
+        }
+        reply.extend(ending.bytes());
+    }
 
     let state = with_reply(1, &reply, |git, fixture| {
         git.sparse_checkout_state(&fixture.repository())
     });
 
-    // A reader of the reply sees newline-separated UTF-8 names.
-    let expected = reply
-        .split(|byte| *byte == b'\n')
-        .map(|line| {
-            let end = line
-                .iter()
-                .rposition(|byte| !matches!(byte, b'\n' | b'\r'))
-                .map_or(0, |last| last + 1);
-            std::str::from_utf8(&line[..end]).map(str::to_owned)
-        })
-        .filter(|line| line.as_ref().map_or(true, |line| !line.is_empty()))
+    let expected = names
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .map(String::from_utf8)
         .collect::<Result<Vec<_>, _>>();
     match expected {
         Ok(directories) => {
@@ -252,6 +263,39 @@ fn sparse_directories_are_the_non_empty_lines_git_lists(tc: TestCase) {
             assert_eq!(state.directories, directories);
         }
         Err(_) => assert!(is_invalid_output(&state), "{state:?}"),
+    }
+}
+
+#[test]
+fn sparse_directory_escapes_decode_to_bytes_before_utf8_validation() {
+    let reply = br#""caf\303\251"
+"\"\\\a\b\t\n\v\f\r\000"
+"#;
+    let state = with_reply(1, reply, |git, fixture| {
+        git.sparse_checkout_state(&fixture.repository())
+    })
+    .expect("valid C-quoted directories");
+    assert_eq!(state.directories, ["café", "\"\\\x07\x08\t\n\x0b\x0c\r\0"]);
+}
+
+#[test]
+fn sparse_directory_rejects_malformed_quoted_records() {
+    for record in [
+        r#""open"#,
+        r#""dangling\""#,
+        r#""closed"trailing"#,
+        "\"closed\"\r\r\n",
+        r#""one""two""#,
+        r#""\x43""#,
+        r#""\12""#,
+        r#""\128""#,
+        r#""\400""#,
+        r#""\377""#, // A valid byte escape, but invalid UTF-8.
+    ] {
+        let state = with_reply(1, record.as_bytes(), |git, fixture| {
+            git.sparse_checkout_state(&fixture.repository())
+        });
+        assert!(is_invalid_output(&state), "{record}: {state:?}");
     }
 }
 

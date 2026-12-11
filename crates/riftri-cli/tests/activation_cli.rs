@@ -3981,9 +3981,14 @@ fn doctor_blocks_destinations_the_add_would_refuse() {
 #[test]
 fn doctor_accepts_an_add_from_a_cone_mode_sparse_worktree() {
     let fixture = RepositoryFixture::new();
-    fs::create_dir(fixture.repository.join("sub")).expect("create directory");
-    fs::write(fixture.repository.join("sub/file.txt"), "sub\n").expect("write file");
-    assert!(git(&fixture.repository, &["add", "sub"]).status.success());
+    assert!(
+        git(&fixture.repository, &["config", "core.quotePath", "true"])
+            .status
+            .success()
+    );
+    fs::create_dir(fixture.repository.join("café")).expect("create directory");
+    fs::write(fixture.repository.join("café/file.txt"), "sub\n").expect("write file");
+    assert!(git(&fixture.repository, &["add", "café"]).status.success());
     assert!(
         git(&fixture.repository, &["commit", "--quiet", "-m", "sub"])
             .status
@@ -3992,12 +3997,21 @@ fn doctor_accepts_an_add_from_a_cone_mode_sparse_worktree() {
     assert!(
         git(
             &fixture.repository,
-            &["sparse-checkout", "set", "--cone", "sub"]
+            &["sparse-checkout", "set", "--cone", "café"]
         )
         .status
         .success()
     );
     assert!(riftri(&fixture.repository, &["enable"]).status.success());
+
+    let doctor = riftri(&fixture.repository, &["doctor", "--json"]);
+    assert!(doctor.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).expect("doctor JSON");
+    let compatibility = &report["repository_compatibility"];
+    assert_eq!(
+        compatibility["value"]["compatible"], true,
+        "{compatibility}"
+    );
 
     let kinds = doctor_blocker_kinds(
         &fixture.repository,

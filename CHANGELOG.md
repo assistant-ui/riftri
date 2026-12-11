@@ -24,6 +24,8 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- Sparse worktree compaction, inherited adds, and `riftri doctor` now read
+  cone directory names such as `café` correctly when Git quotes them.
 - A command whose stderr reader has gone away, as with `2>&1 | head` or a
   harness that closed the pipe, now finishes and keeps its own exit code.
   Before, the first progress or error line panicked with exit code 101: an add
