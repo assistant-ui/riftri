@@ -664,7 +664,9 @@ kept in the worktree's Git directory.
 ### `riftri worktree move [OPTIONS] <SOURCE> <DESTINATION>`
 
 Move a Riftri-managed linked worktree with recoverable metadata updates.
-`DESTINATION` must be on the same filesystem volume.
+`DESTINATION` must be a new path on the same filesystem volume. To move
+`view` into an existing `parking` directory, use
+`riftri worktree move view parking/view`.
 Like `git worktree move`, it refuses a locked worktree before recording
 anything.
 A destination inside the worktree itself is refused the same way. When Git

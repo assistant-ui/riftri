@@ -1180,17 +1180,17 @@ pub fn managed_worktree_state_directory(
     )
 }
 
-/// [`managed_worktree_state_directory`] for a repository the caller has
-/// already inspected.
-pub(crate) fn managed_worktree_state_directory_in(
+/// Return the owning state directory and the worktree path recorded in its
+/// add journal, for a repository the caller has already inspected.
+pub(crate) fn managed_worktree_paths_in(
     repository: &riftri_git::RepositoryInfo,
     destination: &Path,
-) -> Result<Option<PathBuf>, WorktreeError> {
+) -> Result<Option<(PathBuf, PathBuf)>, WorktreeError> {
     Ok(
         find_managed_worktrees_in(&Git::default(), repository, &[destination.to_path_buf()])?
             .pop()
             .flatten()
-            .map(|(state, _)| state),
+            .map(|(state, journal)| (state, journal.destination)),
     )
 }
 
@@ -4089,6 +4089,23 @@ fn move_worktree_resolved(
         )));
     }
     refuse_locked_worktree(&source, registered.locked_reason.as_deref(), "moving")?;
+    // Git refuses a destination it still registers, even once the directory is
+    // gone. Refuse before journaling, or the pending journal would block the
+    // source until someone repaired it by hand.
+    if let Some(stale) = inventory
+        .iter()
+        .find(|worktree| paths_match(&worktree.path, &destination))
+    {
+        let clear = if stale.locked_reason.is_some() {
+            "run `git worktree unlock` and then `git worktree prune` to clear it"
+        } else {
+            "run `git worktree prune` to clear it"
+        };
+        return Err(WorktreeError::InvalidRequest(format!(
+            "{} is already registered as a Git worktree; if that worktree was deleted, {clear}",
+            destination.display()
+        )));
+    }
     if destination
         .ancestors()
         .any(|ancestor| paths_match(ancestor, &source))

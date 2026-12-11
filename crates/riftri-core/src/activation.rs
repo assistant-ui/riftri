@@ -17,7 +17,7 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::worktree::{
-    git_command_root, managed_worktree_state_directory_in, move_worktree_inspected,
+    git_command_root, managed_worktree_paths_in, move_worktree_inspected,
     prune_worktrees_inspected, remove_worktree_inspected, repository_state_directories_with_git,
 };
 use crate::{
@@ -2204,7 +2204,7 @@ fn parse_enabled_remove(
         return Ok(None);
     };
     let destination = Git::default().resolve_worktree_path(repository, directory, path)?;
-    let Some(state_directory) = managed_worktree_state_directory_in(repository_info, &destination)?
+    let Some((state_directory, _)) = managed_worktree_paths_in(repository_info, &destination)?
     else {
         return Ok(None);
     };
@@ -2251,14 +2251,27 @@ fn parse_enabled_move(
         _ => return Ok(None),
     };
     let source = Git::default().resolve_worktree_path(repository, directory, source)?;
-    let Some(state_directory) = managed_worktree_state_directory_in(repository_info, &source)?
+    let Some((state_directory, recorded_source)) =
+        managed_worktree_paths_in(repository_info, &source)?
     else {
         return Ok(None);
     };
+    let mut move_destination = resolve_command_path(directory, destination);
+    if !destination.is_empty() && move_destination.is_dir() {
+        // Like `git worktree move`, move into an existing directory under the
+        // worktree's registered name, even when a symlink names the source.
+        let name = recorded_source.file_name().ok_or_else(|| {
+            unsupported(format!(
+                "cannot determine the worktree name from {}",
+                recorded_source.display()
+            ))
+        })?;
+        move_destination.push(name);
+    }
     Ok(Some(MoveWorktreeRequest {
         repository: repository.to_path_buf(),
         source,
-        destination: resolve_command_path(directory, destination),
+        destination: move_destination,
         state_dir: Some(state_directory),
     }))
 }
@@ -2399,7 +2412,7 @@ fn guard_managed_path_lifecycle(
         return Ok(());
     };
     let path = Git::default().resolve_worktree_path(repository, directory, path)?;
-    if managed_worktree_state_directory_in(repository_info, &path)?.is_some() {
+    if managed_worktree_paths_in(repository_info, &path)?.is_some() {
         return Err(unsupported(format!(
             "refusing `git worktree {operation}` options that would bypass the journal for managed Riftri worktree {}; use a supported Riftri lifecycle command instead",
             path.display()
