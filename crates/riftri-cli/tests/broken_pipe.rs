@@ -9,6 +9,9 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+#[path = "support/cow_backend.rs"]
+mod cow_backend;
+use cow_backend::selected_backend;
 mod support;
 
 // Spawn the command with the read end of its stdout already closed, so the very
@@ -202,30 +205,6 @@ fn json_report(repository: &Path, args: &[&str]) -> serde_json::Value {
     serde_json::from_slice(&output.stdout).expect("parse JSON report")
 }
 
-fn copy_on_write_available(repository: &Path, destination: &Path) -> bool {
-    let doctor = json_report(
-        repository,
-        &[
-            "doctor",
-            "--destination",
-            destination.to_str().expect("UTF-8 fixture path"),
-            "--json",
-        ],
-    );
-    if !doctor["destination_readiness"]["backend"].is_null() {
-        return true;
-    }
-    for required in ["RIFTRI_REQUIRE_REFLINK", "RIFTRI_REQUIRE_OVERLAYFS"] {
-        assert_ne!(
-            std::env::var_os(required).as_deref(),
-            Some(std::ffi::OsStr::new("1")),
-            "{required}=1 but doctor selected no backend: {doctor}"
-        );
-    }
-    eprintln!("skipping: no copy-on-write backend for this volume");
-    false
-}
-
 fn operation_count(repository: &Path, key: &str) -> u64 {
     json_report(repository, &["status", "--json"])["operations"][key]
         .as_u64()
@@ -238,7 +217,7 @@ fn add_and_remove_finish_when_the_reader_closes_stderr() {
     let repository = fixture.path().join("repository");
     initialize_repository(&repository);
     let view = fixture.path().join("view");
-    if !copy_on_write_available(&repository, &view) {
+    if selected_backend(&repository, &view).is_none() {
         return;
     }
     let view_argument = view.to_str().expect("UTF-8 fixture path");
@@ -304,7 +283,7 @@ fn shim_notice_does_not_fail_a_finished_add_when_the_reader_closes_stderr() {
     let repository = fixture.path().join("repository");
     initialize_repository(&repository);
     let view = fixture.path().join("shim-view");
-    if !copy_on_write_available(&repository, &view) {
+    if selected_backend(&repository, &view).is_none() {
         return;
     }
     let enable = Command::new(env!("CARGO_BIN_EXE_riftri"))

@@ -2,8 +2,6 @@
 //! `status`, inherited through `riftri exec`, and refused before anything is
 //! created when malformed.
 
-#[cfg(unix)]
-use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -12,6 +10,11 @@ use serde_json::Value;
 #[cfg(unix)]
 use serde_json::json;
 
+#[cfg(unix)]
+#[path = "support/cow_backend.rs"]
+mod cow_backend;
+#[cfg(unix)]
+use cow_backend::selected_backend;
 mod support;
 use support::writable_tempdir as tempdir;
 
@@ -70,34 +73,6 @@ fn receipt(output: &Output) -> Value {
             String::from_utf8_lossy(&output.stderr)
         )
     })
-}
-
-/// Whether doctor selects a copy-on-write backend for `destination`. Skips
-/// the caller on volumes without one, unless CI said the volume must have
-/// one.
-#[cfg(unix)]
-fn copy_on_write_available(repository: &Path, destination: &Path) -> bool {
-    let doctor = json_stdout(&riftri(
-        repository,
-        &[
-            "doctor",
-            "--destination",
-            destination.to_str().expect("UTF-8 fixture path"),
-            "--json",
-        ],
-    ));
-    if !doctor["destination_readiness"]["backend"].is_null() {
-        return true;
-    }
-    for required in ["RIFTRI_REQUIRE_REFLINK", "RIFTRI_REQUIRE_OVERLAYFS"] {
-        assert_ne!(
-            std::env::var_os(required).as_deref(),
-            Some(OsStr::new("1")),
-            "{required}=1 but doctor selected no backend: {doctor}"
-        );
-    }
-    eprintln!("skipping: no copy-on-write backend for this volume");
-    false
 }
 
 #[cfg(unix)]
@@ -214,7 +189,7 @@ fn metadata_is_recorded_reported_and_inherited_through_exec() {
     let repository = fixture.path().join("repository");
     initialize_repository(&repository);
     let explicit = fixture.path().join("explicit");
-    if !copy_on_write_available(&repository, &explicit) {
+    if selected_backend(&repository, &explicit).is_none() {
         return;
     }
     let explicit_arg = explicit.to_str().expect("UTF-8 fixture path");

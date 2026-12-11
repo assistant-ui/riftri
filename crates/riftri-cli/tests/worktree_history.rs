@@ -2,13 +2,15 @@
 //! ones whose journals `riftri gc --apply` retired, with creation and removal
 //! times.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
 use serde_json::{Value, json};
 
+#[path = "support/cow_backend.rs"]
+mod cow_backend;
+use cow_backend::selected_backend;
 mod support;
 use support::writable_tempdir as tempdir;
 
@@ -57,30 +59,6 @@ fn json_stdout(output: &Output) -> Value {
     serde_json::from_slice(&output.stdout).expect("parse JSON report")
 }
 
-fn copy_on_write_available(repository: &Path, destination: &Path) -> bool {
-    let doctor = json_stdout(&riftri(
-        repository,
-        &[
-            "doctor",
-            "--destination",
-            destination.to_str().expect("UTF-8 fixture path"),
-            "--json",
-        ],
-    ));
-    if !doctor["destination_readiness"]["backend"].is_null() {
-        return true;
-    }
-    for required in ["RIFTRI_REQUIRE_REFLINK", "RIFTRI_REQUIRE_OVERLAYFS"] {
-        assert_ne!(
-            std::env::var_os(required).as_deref(),
-            Some(OsStr::new("1")),
-            "{required}=1 but doctor selected no backend: {doctor}"
-        );
-    }
-    eprintln!("skipping: no copy-on-write backend for this volume");
-    false
-}
-
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 fn is_rfc3339_utc(value: &Value) -> bool {
     let Some(text) = value.as_str() else {
@@ -123,7 +101,7 @@ fn history_keeps_removed_worktrees_after_gc_retires_their_journals() {
     let repository = fixture.path().join("repository");
     initialize_repository(&repository);
     let kept = fixture.path().join("kept");
-    if !copy_on_write_available(&repository, &kept) {
+    if selected_backend(&repository, &kept).is_none() {
         return;
     }
     let gone = fixture.path().join("gone");
