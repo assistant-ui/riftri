@@ -6693,14 +6693,16 @@ fn analyze_compatibility_with_git_info(
             &[][..],
             RepositoryCompatibilityBlockerKind::EffectiveAttributes,
         ),
+        // The two sparse keys are read as Git booleans below, not compared
+        // against an accepted spelling.
         (
             "core.sparsecheckout",
-            &[b"false".as_slice()][..],
+            &[][..],
             RepositoryCompatibilityBlockerKind::SparseCheckout,
         ),
         (
             "core.sparsecheckoutcone",
-            &[b"false".as_slice()][..],
+            &[][..],
             RepositoryCompatibilityBlockerKind::SparseCheckout,
         ),
         (
@@ -6769,6 +6771,11 @@ fn analyze_compatibility_with_git_info(
                 .to_owned(),
         });
     }
+    // Read the sparse keys with Git's boolean rules before the raw values
+    // move out: `yes`, `1`, and a bare key are on, `no`, `0`, and an empty
+    // value are off. `None` inside means Git itself would reject the value.
+    let sparse_setting = config.bool("core.sparsecheckout");
+    let cone_setting = config.bool("core.sparsecheckoutcone");
     let config_values = config.values;
     if let Some(explanation) =
         checkout_hook_blocker(config_values.get("core.hookspath").map(Vec::as_slice))
@@ -6778,15 +6785,12 @@ fn analyze_compatibility_with_git_info(
             explanation,
         });
     }
-    let config_is_true = |key: &str| {
-        config_values
-            .get(key)
-            .is_some_and(|value| value.eq_ignore_ascii_case(b"true"))
-    };
+    // Git applies no sparse patterns at all while core.sparseCheckout is off,
+    // so core.sparseCheckoutCone cannot change checkout bytes then.
+    let sparse_is_on = sparse_setting == Some(Some(true));
     // Sparse checkout that is on but not in cone mode, which Riftri cannot
     // reproduce from a cone directory list.
-    let source_sparse_is_unsupported =
-        config_is_true("core.sparsecheckout") && !config_is_true("core.sparsecheckoutcone");
+    let source_sparse_is_unsupported = sparse_is_on && cone_setting != Some(Some(true));
     for (key, accepted, kind) in checked_config {
         let value = config_values.get(key).cloned();
         // The sparse keys describe where the command ran, not what gets
@@ -6825,11 +6829,32 @@ fn analyze_compatibility_with_git_info(
             matches!(kind, RepositoryCompatibilityBlockerKind::SparseCheckout)
                 && !sparse_directories.is_empty()
                 && !source_sparse_is_unsupported;
+        // The sparse keys are booleans, so they are judged by what Git reads
+        // rather than by their spelling. Either one set while sparse checkout
+        // is on blocks as before; a value Git itself would reject blocks too.
+        // Off, unset, or a cone key while sparse checkout is off means a
+        // full checkout, which needs nothing from either key.
+        let blocks = match kind {
+            RepositoryCompatibilityBlockerKind::SparseCheckout => {
+                let setting = if key == "core.sparsecheckout" {
+                    sparse_setting
+                } else {
+                    cone_setting
+                };
+                match setting {
+                    None | Some(Some(false)) => false,
+                    Some(None) => true,
+                    Some(Some(true)) => sparse_is_on && !superseded_by_resolved_cone,
+                }
+            }
+            _ => value.as_ref().is_some_and(|value| {
+                !accepted
+                    .iter()
+                    .any(|accepted| value.eq_ignore_ascii_case(accepted))
+            }),
+        };
         if let Some(value) = value
-            && !superseded_by_resolved_cone
-            && !accepted
-                .iter()
-                .any(|accepted| value.eq_ignore_ascii_case(accepted))
+            && blocks
         {
             let sources = checkout_config_source_diagnostic(git, repository, key);
             blockers.push(RepositoryCompatibilityBlocker {

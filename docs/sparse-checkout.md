@@ -56,11 +56,14 @@ never partially materializes:
 - Each listed directory must exist as a directory in the exact requested tree,
   so a misspelled selection cannot silently produce a nearly empty worktree.
 - Sparse checkout that is enabled but not in cone mode
-  (`core.sparseCheckout=true` with `core.sparseCheckoutCone` unset or false)
+  (`core.sparseCheckout` on with `core.sparseCheckoutCone` unset or off)
   remains an unsupported checkout profile for any optimized add, sparse or
   full. Riftri replays the repository's checkout configuration into the
   materialization and does not model non-cone pattern semantics, so it refuses
   rather than guess — including when an explicit `--sparse-dir` is given.
+  Both keys are read with Git's boolean rules (`yes`, `on`, `1`, or a bare
+  key is on; `no`, `off`, `0`, or an empty value is off), and, as in Git,
+  `core.sparseCheckoutCone` has no effect while `core.sparseCheckout` is off.
 - Intercepted `git worktree add` commands (process-scoped or shell-hook
   activation) cannot *request* a sparse view yet; sparse-looking options are
   refused with a pointer to the explicit interface, and `RIFTRI_BYPASS=1`

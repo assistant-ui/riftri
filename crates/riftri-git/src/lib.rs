@@ -192,6 +192,50 @@ pub struct ConfigValues {
     pub has_conditional_includes: bool,
     /// Includes earlier registrations even if a later setting disables the hook.
     pub hook_events: BTreeSet<Vec<u8>>,
+    /// Keys whose effective setting is Git's implicit boolean, a bare `key`
+    /// with no `=`. Their entry in `values` is empty, like an explicit empty
+    /// value, but Git reads them as true rather than false.
+    pub implicit: BTreeSet<String>,
+}
+
+impl ConfigValues {
+    /// Read `key` with Git's boolean rules: `None` when it is unset,
+    /// `Some(None)` when Git would refuse the value as a boolean.
+    pub fn bool(&self, key: &str) -> Option<Option<bool>> {
+        self.values
+            .get(key)
+            .map(|value| git_config_bool(value, self.implicit.contains(key)))
+    }
+}
+
+/// Interpret a configuration value as Git's `git_config_bool` does.
+///
+/// `yes`, `on`, and `true` are true and `no`, `off`, `false`, and the empty
+/// string are false, all case-insensitively; `implicit` marks a bare key with
+/// no `=`, which is true. A decimal integer in `int` range is true when it is
+/// nonzero. Git also accepts integers with a `k`/`m`/`g` unit suffix, other
+/// bases, or surrounding whitespace; those return `None` here so callers keep
+/// refusing them rather than guess at a form nobody writes for a boolean.
+pub fn git_config_bool(value: &[u8], implicit: bool) -> Option<bool> {
+    if implicit {
+        return Some(true);
+    }
+    const TRUE: [&[u8]; 3] = [b"true", b"yes", b"on"];
+    const FALSE: [&[u8]; 4] = [b"false", b"no", b"off", b""];
+    if TRUE.iter().any(|word| value.eq_ignore_ascii_case(word)) {
+        return Some(true);
+    }
+    if FALSE.iter().any(|word| value.eq_ignore_ascii_case(word)) {
+        return Some(false);
+    }
+    std::str::from_utf8(value)
+        .ok()
+        .filter(|text| {
+            text.bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'-' || byte == b'+')
+        })
+        .and_then(|text| text.parse::<i32>().ok())
+        .map(|number| number != 0)
 }
 
 /// One source contributing a value to Git's effective configuration.
@@ -1288,7 +1332,7 @@ impl Git {
                     .split(|byte| *byte == 0)
                     .filter(|record| !record.is_empty())
                     .any(|record| {
-                        let (key, value) = split_config_record(record);
+                        let (key, value, _) = split_config_record(record);
                         !accepts(key, value)
                     })
             {
@@ -2330,16 +2374,20 @@ impl Git {
         worktree: &Path,
         config: &ConfigValues,
     ) -> Result<SparseCheckoutState, GitError> {
-        let enabled_value = |key: &str| {
-            config
-                .values
-                .get(key)
-                .is_some_and(|value| value.eq_ignore_ascii_case(b"true"))
+        // Git refuses to run with a non-boolean value for either key, so an
+        // unreadable value is an error rather than a quiet "off".
+        let enabled_value = |key: &str| match config.bool(key) {
+            None => Ok(false),
+            Some(Some(enabled)) => Ok(enabled),
+            Some(None) => Err(GitError::InvalidOutput {
+                context: "sparse-checkout configuration",
+                detail: format!("{key} is not a Git boolean"),
+            }),
         };
-        if !enabled_value("core.sparsecheckout") {
+        if !enabled_value("core.sparsecheckout")? {
             return Ok(SparseCheckoutState::default());
         }
-        if !enabled_value("core.sparsecheckoutcone") {
+        if !enabled_value("core.sparsecheckoutcone")? {
             return Ok(SparseCheckoutState {
                 enabled: true,
                 cone: false,
@@ -3603,10 +3651,11 @@ fn os_string_from_git(bytes: &[u8], context: &'static str) -> Result<OsString, G
 }
 
 // Git emits key\nvalue\0 or key\0 for an implicit boolean. The value may contain newlines.
-fn split_config_record(record: &[u8]) -> (&[u8], &[u8]) {
+// The flag is true for the implicit form, which an empty value cannot express.
+fn split_config_record(record: &[u8]) -> (&[u8], &[u8], bool) {
     match record.iter().position(|byte| *byte == b'\n') {
-        Some(index) => (&record[..index], &record[index + 1..]),
-        None => (record, &[]),
+        Some(index) => (&record[..index], &record[index + 1..], false),
+        None => (record, &[], true),
     }
 }
 
@@ -3621,7 +3670,7 @@ fn parse_config_values(output: &[u8], keys: &[String]) -> Result<ConfigValues, G
     }
     let records = output.strip_suffix(&[0]).ok_or_else(invalid)?;
     for record in records.split(|byte| *byte == 0) {
-        let (name, value) = split_config_record(record);
+        let (name, value, implicit) = split_config_record(record);
         let is_include = name.starts_with(b"includeif.") && name.ends_with(b".path");
         let is_hook_event = name.starts_with(b"hook.") && name.ends_with(b".event");
         config.has_conditional_includes |= is_include;
@@ -3637,6 +3686,11 @@ fn parse_config_values(output: &[u8], keys: &[String]) -> Result<ConfigValues, G
         // --get-regexp returns all occurrences in Git's precedence order;
         // --get returns the last one. Preserve that exact behavior.
         config.values.insert(key.clone(), value.to_vec());
+        if implicit {
+            config.implicit.insert(key.clone());
+        } else {
+            config.implicit.remove(key);
+        }
     }
     Ok(config)
 }
@@ -6833,6 +6887,65 @@ mod tests {
             unavailable.config_values(fixture.path(), &["core.filemode"]),
             Err(super::GitError::Start { .. })
         ));
+    }
+
+    #[test]
+    fn batched_configuration_parser_tells_an_implicit_boolean_from_an_empty_value() {
+        let keys = ["core.sparsecheckout".to_owned()];
+        let implicit = super::parse_config_values(b"core.sparsecheckout\0", &keys).unwrap();
+        let empty = super::parse_config_values(b"core.sparsecheckout\n\0", &keys).unwrap();
+        assert_eq!(implicit.values, empty.values);
+        assert_eq!(implicit.bool("core.sparsecheckout"), Some(Some(true)));
+        assert_eq!(empty.bool("core.sparsecheckout"), Some(Some(false)));
+        // The last occurrence wins, in both directions.
+        let overridden =
+            super::parse_config_values(b"core.sparsecheckout\0core.sparsecheckout\n\0", &keys)
+                .unwrap();
+        assert_eq!(overridden.bool("core.sparsecheckout"), Some(Some(false)));
+        let restored =
+            super::parse_config_values(b"core.sparsecheckout\n\0core.sparsecheckout\0", &keys)
+                .unwrap();
+        assert_eq!(restored.bool("core.sparsecheckout"), Some(Some(true)));
+        assert_eq!(implicit.bool("core.sparsecheckoutcone"), None);
+    }
+
+    // The helper must agree with Git itself on every form a person or tool
+    // plausibly writes, and refuse whatever it does not model.
+    #[test]
+    fn configuration_booleans_follow_git() {
+        let fixture = RepositoryFixture::committed();
+        let config = fixture.path().join("bool-config");
+        for value in [
+            "true", "TRUE", "Yes", "on", "1", "2", "-1", "+3", "false", "No", "OFF", "0", "",
+        ] {
+            fs::write(&config, format!("[core]\n\tsparseCheckout = {value}\n")).unwrap();
+            let output = std::process::Command::new("git")
+                .arg("config")
+                .arg("--file")
+                .arg(&config)
+                .args(["--type=bool", "--get", "core.sparsecheckout"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{value:?}");
+            let expected = match output.stdout.as_slice() {
+                b"true\n" => true,
+                b"false\n" => false,
+                other => panic!("{value:?}: {other:?}"),
+            };
+            assert_eq!(
+                super::git_config_bool(value.as_bytes(), false),
+                Some(expected),
+                "{value:?}"
+            );
+        }
+        assert_eq!(super::git_config_bool(b"", true), Some(true));
+        for refused in ["maybe", "1k", "0x1", " 1", "99999999999", "tru"] {
+            assert_eq!(
+                super::git_config_bool(refused.as_bytes(), false),
+                None,
+                "{refused:?}"
+            );
+        }
     }
 
     #[test]
