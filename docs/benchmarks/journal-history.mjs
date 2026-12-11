@@ -54,6 +54,21 @@ for (const command of ['status', 'gc']) {
     }
   }
 }
+// Add and remove a fresh view, timed apart so remove's own journal scans do
+// not hide a change to add's. Each sample adds one cycle to the history.
+for (let round = 0; round < 4; round++) {
+  for (const version of round % 2 ? ['after', 'before'] : ['before', 'after']) {
+    const view = path.join(root, `lane-${round}-${version}`);
+    for (const [command, args] of [['add', ['worktree', 'add', '--detach', view, 'HEAD']], ['remove', ['worktree', 'remove', view]]]) {
+      const start = performance.now();
+      riftri(version, args);
+      const milliseconds = performance.now() - start;
+      result.cases.push({ command, round, version, milliseconds }); save();
+      console.log(`${command} ${round} ${version}: ${milliseconds.toFixed(2)} ms`);
+    }
+    assert.ok(!fs.existsSync(view));
+  }
+}
 const planned = JSON.parse(riftri('after', ['gc', '--json']));
 const applied = JSON.parse(riftri('after', ['gc', '--apply', '--json']));
 assert.equal(applied.retired_journals, planned.retirable_journals);

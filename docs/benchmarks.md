@@ -438,7 +438,9 @@ node docs/benchmarks/journal-history.mjs /path/to/before /path/to/after \
 
 It creates the requested number of real add/remove cycles while retaining a
 live anchor, alternates four paired `status` and GC-plan measurements, and
-requires identical complete JSON reports. It then applies retirement, verifies
+requires identical complete JSON reports. Four more alternating pairs then time
+`worktree add` and `worktree remove` of a fresh view separately, so remove's own
+journal scans do not hide a change to add's. It then applies retirement, verifies
 the live view, removes it, collects its base, runs repair, and checks empty
 status. A failed run retains its fixture and is not a completed benchmark.
 Use larger cycle counts (up to 1,000) when evaluating long-lived repositories.

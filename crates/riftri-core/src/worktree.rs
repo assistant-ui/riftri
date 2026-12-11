@@ -4695,27 +4695,34 @@ fn add_worktree_inner_with_metadata(
     let state_directory = resolve_real_state_directory(&state_directory)?;
     register_state_directory(&git, &repository, &state_directory)?;
     let store = JournalStore::create(&state_directory)?;
-    // A journal left active by a worktree the user deleted by hand still
-    // claims this path. Reclaim it, then refuse if anything still claims the
-    // destination: a second active journal for one path wedges every later
-    // `remove` and `repair` with "multiple active Riftri journals reference".
-    //
-    // The reclaim itself is opportunistic — `riftri repair` is the
-    // authoritative reconciliation pass — so a concurrent operation racing
-    // this scan must never fail this add. The claim check that follows stays
-    // fail-closed on anything unreadable, which is what actually prevents a
-    // duplicate journal.
-    let _ = reconcile_active_add_journals(&git, &state_directory, Some(&destination));
     // Everything from the claim check to Git's registration of the worktree
     // runs under the repository's worktree-metadata lock, so two adds of one
     // destination can never both record intent. Otherwise the loser's rollback
     // found the winner's registration, took it for its own, and removed it
-    // (#469). Taken only after the reconcile above, which locks it itself.
-    let metadata_lock = acquire_git_worktree_metadata_lock(&repository.identity.common_git_dir)?;
-    if let Some(claimant) = add_journals_claiming_destination(&state_directory, &destination)?
-        .into_iter()
-        .next()
+    // (#469). The claim check stays fail-closed on anything unreadable, which
+    // is what actually prevents a duplicate journal: a second active journal
+    // for one path wedges every later `remove` and `repair` with "multiple
+    // active Riftri journals reference".
+    let mut metadata_lock =
+        acquire_git_worktree_metadata_lock(&repository.identity.common_git_dir)?;
+    let mut claimants = add_journals_claiming_destination(&state_directory, &destination)?;
+    // A journal left active by a worktree the user deleted by hand still
+    // claims this path. Only an active claimant can be reclaimed, so the
+    // reconcile pass, which reads every lifecycle journal again, runs only
+    // then. It locks the metadata itself, so release the lock for it and
+    // check the claims once more afterwards. The reclaim is opportunistic —
+    // `riftri repair` is the authoritative reconciliation pass — so a
+    // concurrent operation racing it must never fail this add.
+    if claimants
+        .iter()
+        .any(|claimant| claimant.phase == AddWorktreePhase::Active)
     {
+        drop(metadata_lock);
+        let _ = reconcile_active_add_journals(&git, &state_directory, Some(&destination));
+        metadata_lock = acquire_git_worktree_metadata_lock(&repository.identity.common_git_dir)?;
+        claimants = add_journals_claiming_destination(&state_directory, &destination)?;
+    }
+    if let Some(claimant) = claimants.into_iter().next() {
         return Err(WorktreeError::InvalidRequest(
             if claimant.phase == AddWorktreePhase::Active {
                 format!(
@@ -21091,6 +21098,42 @@ mod tests {
         assert_eq!(accounting.bases.len(), 1, "{accounting:?}");
     }
 
+    /// An add whose path no journal claims reads each add and removal journal
+    /// once, in its claim check. It also ran the stale-claim reconcile pass
+    /// first, which read them all again, so every finished add-and-remove
+    /// cycle in the history cost four journal reads per add instead of two.
+    #[cfg(unix)]
+    #[test]
+    fn add_reads_each_journal_once_when_nothing_claims_its_path() {
+        const ACTIVE: usize = 2;
+        let opens_with_history = |finished: usize| {
+            let fixture = tempdir().unwrap();
+            let (repository, state) = journal_scan_fixture(fixture.path(), ACTIVE, finished);
+            let before = crate::test_hooks::journal_open_count();
+            add_worktree_inner(
+                AddWorktreeRequest {
+                    repository,
+                    destination: fixture.path().join("fresh"),
+                    revision: OsString::from("HEAD"),
+                    mode: WorktreeMode::Detached,
+                    state_dir: Some(state),
+                    sparse_directories: Vec::new(),
+                },
+                None,
+                true,
+            )
+            .expect("add worktree");
+            crate::test_hooks::journal_open_count() - before
+        };
+        let small = opens_with_history(1);
+        let large = opens_with_history(4);
+        // Three more cycles: three more add journals and three more removals.
+        assert_eq!(large - small, 2 * 3, "small {small}, large {large}");
+        // The claim check reads every add and removal journal; the rest are
+        // reads of the new operation's own journal.
+        assert!(small >= ACTIVE + 2, "{small}");
+    }
+
     /// One collection batch reads the protecting journals once per step. A
     /// reference recorded after the first read, while another base of the
     /// batch loses its marker, is still caught by the read before quarantine:
@@ -23096,6 +23139,55 @@ mod tests {
             true,
         )
         .expect("add after repair");
+    }
+
+    /// An active claimant the reconcile pass cannot retire, here a worktree
+    /// moved by hand and repaired in Git so it is still registered, refuses
+    /// the add after the reconcile retry, and its view is left alone.
+    #[test]
+    fn an_add_refuses_a_path_whose_active_claimant_is_still_registered() {
+        let (fixture, repository, destination, state) = same_destination_fixture();
+        add_worktree_inner(
+            detached_add_request(&repository, &destination, &state),
+            None,
+            true,
+        )
+        .unwrap();
+        let moved = fixture.path().join("moved");
+        fs::rename(&destination, &moved).unwrap();
+        git(
+            &repository,
+            &["worktree", "repair", moved.to_str().unwrap()],
+        );
+        let reconciled = std::rc::Rc::new(std::cell::Cell::new(false));
+        let fired = std::rc::Rc::clone(&reconciled);
+        let _hook = crate::test_hooks::install(
+            crate::test_hooks::FilesystemRacePoint::ReconciliationInventoryLoaded,
+            move |_| fired.set(true),
+        );
+
+        let error = add_worktree_inner(
+            detached_add_request(&repository, &destination, &state),
+            None,
+            true,
+        )
+        .expect_err("the moved worktree's journal still claims the path");
+
+        assert!(reconciled.get(), "the active claimant must be reconciled");
+        assert!(
+            error.to_string().contains("already claimed by active"),
+            "{error}"
+        );
+        assert!(!destination.exists());
+        assert_eq!(fs::read(moved.join("file-0.txt")).unwrap(), b"tracked\n");
+        let accounting = storage_accounting(&state).expect("status");
+        assert!(
+            accounting
+                .diagnostic_issues
+                .iter()
+                .any(|issue| issue.reason.contains("was moved outside Riftri")),
+            "the journal must stay active: {accounting:?}"
+        );
     }
 
     /// A base no active worktree references but an unfinished add journal
