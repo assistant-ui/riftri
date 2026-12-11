@@ -40,6 +40,26 @@ pub fn make_tree_removable(_path: &Path) -> Result<(), StorageError> {
     })
 }
 
+/// Delete the directory tree at `path` once [`make_tree_removable`] has
+/// prepared it. Symlinks in the tree are deleted, never followed.
+///
+/// On macOS, directories three levels down are deleted on as many threads as
+/// file clones use, each holding one directory handle at a time. Elsewhere
+/// this is [`std::fs::remove_dir_all`].
+#[cfg(target_os = "macos")]
+pub fn remove_tree(path: &Path) -> Result<(), StorageError> {
+    tree_removal::remove_tree(path, parallel::file_clone_parallelism())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn remove_tree(path: &Path) -> Result<(), StorageError> {
+    std::fs::remove_dir_all(path).map_err(|source| StorageError::Io {
+        operation: "remove tree",
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
 /// Errors from concrete native storage operations.
 #[derive(Debug, Error)]
 pub enum StorageError {

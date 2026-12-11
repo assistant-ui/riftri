@@ -427,6 +427,16 @@ itself blocks deletion, so every file and directory is made writable first. A
 delete that stops partway leaves a partial tree under the same journaled name,
 which a retry or recovery finishes deleting.
 
+On macOS the delete itself is Riftri's own. Directories three levels below the
+deleted root go to up to four threads, and the calling thread deletes the
+entries above them. Each directory is listed and closed before its entries are
+deleted, so every thread holds one directory handle however deep the tree is.
+Entries are deleted by path and typed by `readdir`, so a symlink in the tree is
+deleted, never followed. A directory replaced by a symlink while the delete
+runs would be resolved through it. Only a process running as the same user
+can make that swap, and it could delete those files itself. Elsewhere the
+delete is the standard library's `remove_dir_all`.
+
 An explicit forced removal snapshots the complete native view, or the complete
 OverlayFS private layer, before recording durable intent. The journal records
 both the force choice and snapshot. The snapshot includes Git HEAD, its symbolic branch, and structured

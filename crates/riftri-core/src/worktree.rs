@@ -14314,7 +14314,8 @@ fn remove_tree_if_present(path: &Path) -> Result<(), WorktreeError> {
         )));
     }
     riftri_storage::make_tree_removable(path)?;
-    fs::remove_dir_all(path).map_err(|source| io("remove rollback directory", path, source))
+    riftri_storage::remove_tree(path)?;
+    Ok(())
 }
 
 /// Git's lockfile for `path`: the same name with `.lock` appended.
