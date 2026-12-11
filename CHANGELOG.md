@@ -27,6 +27,12 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   On a 9,394-file assistant-ui tree, the step of a cached APFS add that runs it
   fell from a 0.52 s to a 0.43 s median over 12 interleaved pairs. The same
   trees are flagged for the destination probe as before.
+- An add checks which journals claim its destination before reconciling stale
+  claims, and runs the reconcile pass only when an active add journal claims
+  the path. Each add and removal journal in the history is now read once per
+  add instead of twice. With 1,000 finished add/remove cycles in a state
+  directory, an APFS add fell from a 0.344 s to a 0.304 s median over four
+  interleaved pairs. Every add is still accepted or refused as before.
 
 ### Fixed
 
