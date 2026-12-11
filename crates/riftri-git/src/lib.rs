@@ -7225,9 +7225,6 @@ mod tests {
         git(fixture.path(), &["commit", "-m", "attribute tree"]);
         let handle = Git::default();
         let info = handle.detect().unwrap();
-        if !info.supports_attribute_source() {
-            return;
-        }
         let tree = handle
             .resolve_revision(fixture.path(), OsStr::new("HEAD"))
             .unwrap()
@@ -7331,8 +7328,12 @@ mod tests {
         );
         assert_eq!(
             handle.process_attempts() - before,
-            1,
-            "attribute-free trees avoid read-tree and preserve native paths"
+            if info.supports_attribute_source() {
+                1
+            } else {
+                2
+            },
+            "attribute-free trees need read-tree only on Git without check-attr --source"
         );
         let legacy = super::GitInfo {
             command: info.command.clone(),
