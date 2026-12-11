@@ -2787,6 +2787,107 @@ fn enabled_move_of_a_managed_view_is_journaled() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn enabled_move_into_a_directory_uses_the_registered_worktree_name() {
+    use std::os::unix::fs::symlink;
+
+    for managed in [false, true] {
+        let fixture = RepositoryFixture::new();
+        let repo = &fixture.repository;
+        if managed {
+            assert!(riftri(repo, &["enable"]).status.success());
+        }
+        let worktree = |args: &[&str]| {
+            if managed {
+                riftri(repo, &[&["exec", "--", "git", "worktree"], args].concat())
+            } else {
+                git(repo, &[&["worktree"], args].concat())
+            }
+        };
+        let added = worktree(&["add", "--detach", "../view"]);
+        assert!(
+            added.status.success(),
+            "{}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        let source = fixture.directory.path().join("view");
+        let parking = fixture.directory.path().join("parking");
+        let child = parking.join("view");
+        fs::write(source.join("private.txt"), b"private").unwrap();
+        fs::create_dir_all(&child).unwrap();
+        fs::write(child.join("keep"), b"occupied").unwrap();
+        symlink(&source, repo.join("alias")).unwrap();
+        symlink(&parking, repo.join("parking-link")).unwrap();
+        let move_view = || worktree(&["move", "./alias", "parking-link/"]);
+        let inventory = || riftri_git::Git::default().list_worktrees(repo).unwrap();
+        let before = inventory();
+
+        assert!(!move_view().status.success());
+        assert_eq!(fs::read(child.join("keep")).unwrap(), b"occupied");
+        fs::remove_file(child.join("keep")).unwrap();
+        if managed {
+            // Git can replace an empty child on POSIX. A journaled move requires
+            // the final path to be absent.
+            assert!(!move_view().status.success());
+            assert!(child.is_dir());
+            assert_eq!(
+                fs::read_dir(repo.join(".git/riftri/moves"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+        assert_eq!(inventory(), before);
+        assert_eq!(fs::read(source.join("private.txt")).unwrap(), b"private");
+        fs::remove_dir(&child).unwrap();
+        // Git still reserves a registered child whose directory is gone.
+        let stale = git(repo, &["worktree", "add", "--detach", "../parking/view"]);
+        assert!(stale.status.success());
+        fs::remove_dir_all(&child).unwrap();
+        assert!(!move_view().status.success());
+        assert!(source.join("private.txt").exists());
+        if managed {
+            assert_eq!(
+                fs::read_dir(repo.join(".git/riftri/moves"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+        assert!(git(repo, &["worktree", "prune"]).status.success());
+        assert_eq!(inventory(), before);
+        if managed {
+            assert!(!worktree(&["move", "./alias", ""]).status.success());
+            assert!(
+                !riftri(repo, &["worktree", "move", "../view", "../parking"])
+                    .status
+                    .success()
+            );
+        }
+
+        let moved = move_view();
+        assert!(
+            moved.status.success(),
+            "{}",
+            String::from_utf8_lossy(&moved.stderr)
+        );
+        assert!(!source.exists());
+        assert_eq!(fs::read(child.join("private.txt")).unwrap(), b"private");
+        let expected = fs::canonicalize(child).unwrap();
+        assert!(inventory().iter().any(|entry| entry.path == expected));
+        if managed {
+            let status = riftri(repo, &["status", "--json"]);
+            assert!(status.status.success());
+            let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+            assert_eq!(status["worktrees"][0]["path"], expected.to_str().unwrap());
+            assert_eq!(status["operations"]["active_views"], 1);
+            assert_eq!(status["operations"]["completed_moves"], 1);
+            assert_eq!(status["diagnostic_issues"], serde_json::json!([]));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn enabled_worktree_selectors_preserve_ambiguity_and_path_boundaries() {
     let fixture = RepositoryFixture::new();
     assert!(

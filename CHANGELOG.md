@@ -24,6 +24,12 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- With activation enabled, `git worktree move view parking` now moves a managed
+  worktree to `parking/view` when `parking` is an existing directory and the
+  child path is free.
+- A move to a path Git still registers as a worktree, whose directory is gone,
+  is now refused before anything is recorded. Before, it left a pending move
+  journal that blocked later moves and removals of the source.
 - A command whose stderr reader has gone away, as with `2>&1 | head` or a
   harness that closed the pipe, now finishes and keeps its own exit code.
   Before, the first progress or error line panicked with exit code 101: an add
