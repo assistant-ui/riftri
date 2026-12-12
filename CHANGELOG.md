@@ -78,6 +78,9 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   The cleanliness check in `riftri doctor` also avoids firing `post-index-change`.
 - When Git exits unsuccessfully before answering a blob request, Riftri
   reports its exit status and diagnostic.
+- `riftri history` waits for a `gc --apply` that is appending to the history
+  file, instead of failing with a lock violation on Windows or reporting half
+  of the new batch as an unreadable line elsewhere.
 
 ### Documentation
 
