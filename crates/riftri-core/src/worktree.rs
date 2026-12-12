@@ -4624,18 +4624,21 @@ fn add_worktree_inner_with_metadata(
     } else {
         resolve_requested_revision(&git, &repository_root, &requested)?
     };
-    // The mirror of the existing-branch check below. Git enforces this too,
-    // but only after Riftri has journaled the add, so the refusal arrived as
-    // an operational `git-failed` with unknown cleanup — and re-running a task
-    // with the same branch name is one of the commonest agent mistakes
-    // (#425). Checking here refuses before anything is written.
-    if let WorktreeMode::NewBranch(branch) = &request.mode
-        && git.local_branch_target(&repository_root, branch)?.is_some()
-    {
-        return Err(WorktreeError::BranchAlreadyExists(format!(
-            "a branch named {} already exists; choose another name or check it out with an existing-branch add",
-            branch.to_string_lossy()
-        )));
+    // Git checks the name and availability again when it creates the branch.
+    // Check both here so a bad request never reaches the add journal.
+    if let WorktreeMode::NewBranch(branch) = &request.mode {
+        if !git.validate_new_branch_name(&repository_root, branch)? {
+            return Err(WorktreeError::InvalidRequest(format!(
+                "'{}' is not a valid branch name",
+                branch.to_string_lossy()
+            )));
+        }
+        if git.local_branch_target(&repository_root, branch)?.is_some() {
+            return Err(WorktreeError::BranchAlreadyExists(format!(
+                "a branch named {} already exists; choose another name or check it out with an existing-branch add",
+                branch.to_string_lossy()
+            )));
+        }
     }
     if let WorktreeMode::ExistingBranch(branch) = &request.mode {
         let target = git

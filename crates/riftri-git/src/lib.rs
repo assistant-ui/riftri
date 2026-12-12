@@ -2602,6 +2602,25 @@ impl Git {
         Ok(())
     }
 
+    /// Check a new branch name using Git's branch rules and the repository's checkout history.
+    pub fn validate_new_branch_name(
+        &self,
+        repository: &Path,
+        name: &OsStr,
+    ) -> Result<bool, GitError> {
+        let arguments = [
+            OsString::from("check-ref-format"),
+            OsString::from("--branch"),
+            name.to_os_string(),
+        ];
+        let output = self.output_os(Some(repository), &arguments)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(128) => Ok(false),
+            _ => Err(command_failed(&arguments, &output)),
+        }
+    }
+
     /// Resolve a local branch only when that exact ref exists.
     pub fn local_branch_target(
         &self,

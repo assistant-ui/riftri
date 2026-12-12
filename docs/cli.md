@@ -619,7 +619,7 @@ is locked.
 
 | Flag | Effect |
 | --- | --- |
-| `-b, --branch <BRANCH>` | Create and check out a new branch |
+| `-b, --branch <BRANCH>` | Create and check out a new branch. An invalid Git branch name returns `invalid-request` (exit 3) before Riftri records the add. |
 | `--detach` | Create a detached worktree instead of a branch |
 | `--sparse-dir <DIR>` | Materialize only this directory (plus repository-root files) with Git cone-mode sparse checkout; repeatable, repository-relative with `/` separators. See [sparse-checkout.md](sparse-checkout.md) for the supported subset and refusals |
 | `--meta <KEY=VALUE>` | Record a label on the new worktree; repeatable. See [worktree labels](#worktree-labels) |
