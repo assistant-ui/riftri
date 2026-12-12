@@ -4135,20 +4135,31 @@ mod tests {
         let script = fixture.path().join("git-oversized");
         let pid_file = fixture.path().join("pid");
         let id = super::ObjectId::parse("a".repeat(40)).unwrap();
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$$\" > \"{}\"\nread request\nprintf '{} blob 1000000000\\n'\nexec sleep 30\n", pid_file.display(), id.as_str())).unwrap();
+        let size = 1_000_000_000;
+        let limit = 1024;
+        let expected_detail = format!("blob {} is {size} bytes; limit is {limit}", id.as_str());
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$$\" > \"{}\"\nread request\nprintf '{} blob {size}\\n'\nexec sleep 30\n", pid_file.display(), id.as_str())).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let handle = Git::new(&script);
         let started = std::time::Instant::now();
+        let error = handle
+            .read_small_blobs(fixture.path(), &[id], limit)
+            .expect_err("expected the oversized blob to be refused");
         assert!(
-            handle
-                .read_small_blobs(fixture.path(), &[id], 1024)
-                .is_err()
+            matches!(
+                &error,
+                super::GitError::InvalidOutput { context: "bounded blob batch", detail }
+                    if detail == &expected_detail
+            ),
+            "expected bounded blob batch refusal `{expected_detail}`, got {error}"
         );
         assert!(
             started.elapsed().as_secs() < 10,
             "failed to terminate the oversized response producer"
         );
-        let pid = fs::read_to_string(pid_file).unwrap();
+        let pid = fs::read_to_string(&pid_file).unwrap_or_else(|error| {
+            panic!("could not read PID file {}: {error}", pid_file.display())
+        });
         assert!(
             !Command::new("kill")
                 .args(["-0", pid.trim()])
