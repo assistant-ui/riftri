@@ -1573,7 +1573,7 @@ pub fn worktree_inventory_across_states(
     // main root queried from a linked worktree) still get their own inspection.
     identity_cache.insert(repository_root.to_path_buf(), Some(query_identity.clone()));
     for (state_directory, source) in discovered {
-        let report = match storage_accounting(&state_directory) {
+        let report = match worktree_inventory(&state_directory) {
             Ok(report) => report,
             Err(error) => {
                 inventory.states.push(StateWorktreeInventory {
@@ -2032,8 +2032,38 @@ pub fn worktree_history(_state_directory: &Path) -> Result<WorktreeHistoryReport
     Ok(WorktreeHistoryReport::default())
 }
 
+/// How much of a state directory [`storage_accounting_scoped`] measures on
+/// disk. Journals, Git inventories and diagnostics are read in every scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AccountingScope {
+    /// Views, every referenced and retained base, and the totals.
+    Full,
+    /// Views only: no base is listed or walked, `bases` is empty, the totals
+    /// are zero and `saved_bytes` is `None`.
+    Views,
+    /// No tree walks at all: views carry zero sizes as well.
+    Counts,
+}
+
 pub fn storage_accounting(
     state_directory: &Path,
+) -> Result<StorageAccountingReport, WorktreeError> {
+    storage_accounting_scoped(state_directory, AccountingScope::Full)
+}
+
+/// The views and diagnostic issues of [`storage_accounting`] without walking
+/// any immutable base, so its cost follows the live views rather than the
+/// bases retained since the last `gc`. `bases` is empty, the totals are zero
+/// and `saved_bytes` is `None`.
+pub fn worktree_inventory(
+    state_directory: &Path,
+) -> Result<StorageAccountingReport, WorktreeError> {
+    storage_accounting_scoped(state_directory, AccountingScope::Views)
+}
+
+pub(crate) fn storage_accounting_scoped(
+    state_directory: &Path,
+    scope: AccountingScope,
 ) -> Result<StorageAccountingReport, WorktreeError> {
     let state_directory = absolute_path(state_directory)?;
     let state_directory =
@@ -2255,69 +2285,72 @@ pub fn storage_accounting(
             });
         }
     }
-    // Listing retained bases does not depend on the views, so their walks
-    // can share one worker pool; its error is applied after the views'.
-    let retained_bases = retained_base_paths(&state_directory, UnsafeBaseInventory::Ignore);
-    if let Ok(retained_bases) = &retained_bases {
-        for base_path in retained_bases {
-            references.entry(base_path.clone()).or_default();
-        }
-    }
-    let references = references.into_iter().collect::<Vec<_>>();
-    let mut base_usage_requests = Vec::new();
-    let base_usage_indices = references
-        .iter()
-        .map(|(path, _)| {
-            path.is_dir().then(|| {
-                let index = base_usage_requests.len();
-                base_usage_requests.push(TreeUsageRequest {
-                    path: path.clone(),
-                    allocated_path: None,
+    let mut bases = Vec::new();
+    let (total_logical_bytes, total_allocated_bytes, saved_bytes) = match scope {
+        AccountingScope::Full => {
+            // Listing retained bases does not depend on the views, so their
+            // walks can share one worker pool; its error is applied after the
+            // views'.
+            let retained_bases = retained_base_paths(&state_directory, UnsafeBaseInventory::Ignore);
+            if let Ok(retained_bases) = &retained_bases {
+                for base_path in retained_bases {
+                    references.entry(base_path.clone()).or_default();
+                }
+            }
+            let references = references.into_iter().collect::<Vec<_>>();
+            let mut base_usage_requests = Vec::new();
+            let base_usage_indices = references
+                .iter()
+                .map(|(path, _)| {
+                    path.is_dir().then(|| {
+                        let index = base_usage_requests.len();
+                        base_usage_requests.push(TreeUsageRequest {
+                            path: path.clone(),
+                            allocated_path: None,
+                        });
+                        index
+                    })
+                })
+                .collect::<Vec<_>>();
+            let (view_results, base_usages) = view_and_base_usages(
+                &view_usage_requests,
+                retained_bases.map(|_| base_usage_requests),
+            )?;
+            apply_view_usages(&mut views, view_results);
+            bases.reserve(references.len());
+            for ((path, reference_count), usage_index) in
+                references.into_iter().zip(base_usage_indices)
+            {
+                let (logical_bytes, allocated_bytes) = usage_index
+                    .map(|index| base_usages[index])
+                    .unwrap_or((0, 0));
+                let damaged = is_regular_file_if_present(&damaged_base_marker(&path))?;
+                bases.push(BaseStorageAccounting {
+                    path,
+                    reference_count,
+                    logical_bytes,
+                    allocated_bytes,
+                    damaged,
                 });
-                index
-            })
-        })
-        .collect::<Vec<_>>();
-    let (view_results, base_usages) = view_and_base_usages(
-        &view_usage_requests,
-        retained_bases.map(|_| base_usage_requests),
-    )?;
-    for (view, (logical_bytes, allocated_bytes, private_bytes)) in
-        views.iter_mut().zip(view_results)
-    {
-        view.logical_bytes = logical_bytes;
-        view.allocated_bytes = allocated_bytes;
-        // An OverlayFS view's private bytes are its upper layer, which is
-        // what its allocated bytes already measure.
-        view.private_bytes = if view.backend == BackendKind::OverlayFs {
-            Some(allocated_bytes)
-        } else {
-            private_bytes
-        };
-    }
+            }
+            let total_logical_bytes = bases
+                .iter()
+                .map(|base| base.logical_bytes)
+                .chain(views.iter().map(|view| view.logical_bytes))
+                .fold(0_u64, u64::saturating_add);
+            (
+                total_logical_bytes,
+                cow_aware_allocated_total(&bases, &views),
+                saved_bytes(&bases, &views),
+            )
+        }
+        AccountingScope::Views => {
+            apply_view_usages(&mut views, view_usages(&view_usage_requests)?);
+            (0, 0, None)
+        }
+        AccountingScope::Counts => (0, 0, None),
+    };
     views.sort_unstable_by(|left, right| left.destination.cmp(&right.destination));
-    let mut bases = Vec::with_capacity(references.len());
-    for ((path, reference_count), usage_index) in references.into_iter().zip(base_usage_indices) {
-        let (logical_bytes, allocated_bytes) = usage_index
-            .map(|index| base_usages[index])
-            .unwrap_or((0, 0));
-        let damaged = is_regular_file_if_present(&damaged_base_marker(&path))?;
-        bases.push(BaseStorageAccounting {
-            path,
-            reference_count,
-            logical_bytes,
-            allocated_bytes,
-            damaged,
-        });
-    }
-
-    let total_logical_bytes = bases
-        .iter()
-        .map(|base| base.logical_bytes)
-        .chain(views.iter().map(|view| view.logical_bytes))
-        .fold(0_u64, u64::saturating_add);
-    let total_allocated_bytes = cow_aware_allocated_total(&bases, &views);
-    let saved_bytes = saved_bytes(&bases, &views);
     let mut state_diagnosis = diagnose_state_paths(
         &state_directory,
         &add_journals,
@@ -2430,6 +2463,21 @@ pub fn storage_accounting(
         total_allocated_bytes,
         saved_bytes,
     })
+}
+
+/// Fills each view's measured sizes from [`view_usages`] results, in order.
+fn apply_view_usages(views: &mut [ViewStorageAccounting], usages: Vec<(u64, u64, Option<u64>)>) {
+    for (view, (logical_bytes, allocated_bytes, private_bytes)) in views.iter_mut().zip(usages) {
+        view.logical_bytes = logical_bytes;
+        view.allocated_bytes = allocated_bytes;
+        // An OverlayFS view's private bytes are its upper layer, which is
+        // what its allocated bytes already measure.
+        view.private_bytes = if view.backend == BackendKind::OverlayFs {
+            Some(allocated_bytes)
+        } else {
+            private_bytes
+        };
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -18556,7 +18604,7 @@ mod tests {
         let root = state.join("bases/v1");
         symlink(&outside, &root).expect("symlink immutable-base root");
 
-        let status = storage_accounting(&state).expect("diagnose symlinked base root");
+        let status = assert_accounting_scopes_agree(&state);
         let collection_error = garbage_collect_inner(&state, false, None)
             .expect_err("collection must reject symlinked base root");
 
@@ -20090,6 +20138,116 @@ mod tests {
         }
     }
 
+    /// The list's and prune planning's scopes report exactly what full
+    /// status reports, less the base walks they skip. Returns full status.
+    fn assert_accounting_scopes_agree(state: &Path) -> super::StorageAccountingReport {
+        let full = storage_accounting(state).expect("full status");
+        let unwalked = super::StorageAccountingReport {
+            bases: Vec::new(),
+            total_logical_bytes: 0,
+            total_allocated_bytes: 0,
+            saved_bytes: None,
+            ..full.clone()
+        };
+        let inventory = super::worktree_inventory(state).expect("worktree inventory");
+        assert_eq!(inventory, unwalked, "the inventory differs from status");
+        let counts = super::storage_accounting_scoped(state, super::AccountingScope::Counts)
+            .expect("journal counts");
+        let unmeasured = super::StorageAccountingReport {
+            views: unwalked
+                .views
+                .iter()
+                .cloned()
+                .map(|view| ViewStorageAccounting {
+                    logical_bytes: 0,
+                    allocated_bytes: 0,
+                    private_bytes: None,
+                    ..view
+                })
+                .collect(),
+            ..unwalked
+        };
+        assert_eq!(counts, unmeasured, "the counts differ from status");
+        full
+    }
+
+    /// One live view and two bases retained by removed views: the inventory
+    /// lists the view without walking any base.
+    #[test]
+    fn worktree_inventory_matches_status_without_measuring_bases() {
+        let (_fixture, repository, _state) = stable_root_fixture();
+        let root = repository.parent().unwrap().to_path_buf();
+        let state = root.join("state");
+        for round in 0..3 {
+            fs::write(repository.join("round.txt"), format!("{round}\n")).unwrap();
+            git(&repository, &["add", "."]);
+            git(&repository, &["commit", "--quiet", "-m", "round"]);
+            let destination = root.join(format!("view-{round}"));
+            add_with_state(&repository, &destination, &state).expect("add a view");
+            if round < 2 {
+                super::remove_worktree(RemoveWorktreeRequest {
+                    repository: repository.clone(),
+                    destination,
+                    state_dir: Some(state.clone()),
+                })
+                .expect("remove the view and retain its base");
+            }
+        }
+
+        let full = assert_accounting_scopes_agree(&state);
+        assert_eq!(full.views.len(), 1, "{full:?}");
+        assert!(full.views[0].logical_bytes > 0, "{full:?}");
+        assert_eq!(full.bases.len(), 3, "{full:?}");
+        assert!(full.bases.iter().all(|base| base.logical_bytes > 0));
+        assert!(full.diagnostic_issues.is_empty(), "{full:?}");
+        let inventory = super::worktree_inventory(&state).expect("inventory");
+        assert!(inventory.bases.is_empty(), "{inventory:?}");
+    }
+
+    /// A retained base that cannot be read still fails status, but no longer
+    /// fails the list, which never reads bases.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_retained_base_fails_status_but_not_the_inventory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_fixture, repository, _state) = stable_root_fixture();
+        let root = repository.parent().unwrap().to_path_buf();
+        let state = root.join("state");
+        let retired = root.join("retired");
+        let retained = add_with_state(&repository, &retired, &state)
+            .expect("add a view")
+            .base_path;
+        super::remove_worktree(RemoveWorktreeRequest {
+            repository: repository.clone(),
+            destination: retired,
+            state_dir: Some(state.clone()),
+        })
+        .expect("remove the view and retain its base");
+        fs::write(repository.join("next.txt"), "next\n").unwrap();
+        git(&repository, &["add", "."]);
+        git(&repository, &["commit", "--quiet", "-m", "next"]);
+        add_with_state(&repository, &root.join("live"), &state).expect("add a live view");
+        let before = storage_accounting(&state).expect("status before sealing");
+
+        let nested = retained.join("nested");
+        let mode = fs::metadata(&nested).unwrap().permissions().mode();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o000)).unwrap();
+        let status = storage_accounting(&state);
+        let inventory = super::worktree_inventory(&state);
+        let counts = super::storage_accounting_scoped(&state, super::AccountingScope::Counts);
+        fs::set_permissions(&nested, fs::Permissions::from_mode(mode)).unwrap();
+
+        // A privileged runner can read the sealed directory regardless.
+        if let Err(error) = &status {
+            assert!(error.to_string().contains("nested"), "{error}");
+        }
+        let inventory = inventory.expect("the inventory does not read bases");
+        assert_eq!(inventory.views, before.views);
+        assert_eq!(inventory.diagnostic_issues, before.diagnostic_issues);
+        assert_eq!(counts.expect("counts read no trees").active_views, 1);
+    }
+
     #[test]
     fn status_reports_malformed_journals_without_changing_them() {
         let fixture = tempdir().expect("fixture");
@@ -20110,7 +20268,7 @@ mod tests {
             malformed.insert(path.canonicalize().expect("resolve malformed journal"));
         }
 
-        let report = storage_accounting(&state).expect("status must diagnose malformed journals");
+        let report = assert_accounting_scopes_agree(&state);
         let reported = report
             .diagnostic_issues
             .iter()
@@ -24575,7 +24733,7 @@ mod tests {
         assert!(message.contains(first.to_str().unwrap()), "{message}");
         assert!(message.contains("riftri gc --apply"), "{message}");
 
-        let accounting = storage_accounting(&state).expect("status");
+        let accounting = assert_accounting_scopes_agree(&state);
         assert_eq!(accounting.bases.len(), 1, "{accounting:?}");
         assert!(accounting.bases[0].damaged, "{accounting:?}");
         assert!(accounting.diagnostic_issues.is_empty(), "{accounting:?}");
