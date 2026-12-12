@@ -66,7 +66,7 @@ fn pointer_window(tc: TestCase, window: PointerWindow) {
         request.revision = OsString::from("topic");
         request.mode = WorktreeMode::ExistingBranch(OsString::from("topic"));
     }
-    let stopped = add_worktree_inner(request, Some(AddWorktreePhase::ViewCreated), false)
+    let stopped = add_worktree_inner(request, Some(AddWorktreePhase::ViewCreated), false, None)
         .expect_err("stop the add");
     assert!(injected(&stopped), "{stopped}");
     let journal = JournalStore::open(&scene.fixture.state)
@@ -187,6 +187,7 @@ fn lost_destination(tc: TestCase, phase: AddWorktreePhase) {
         scene.fixture.add_request(&elsewhere, &scene.commits[1]),
         Some(AddWorktreePhase::IntentRecorded),
         false,
+        None,
     )
     .expect_err("stop the losing add");
     assert!(injected(&stopped), "{stopped}");
@@ -616,6 +617,7 @@ fn a_destination_is_never_claimed_by_two_live_journals(tc: TestCase) {
         scene.fixture.add_request(&view, &scene.commits[1]),
         None,
         true,
+        None,
     );
     tc.note(&format!("add: {:?}", added.as_ref().map(|_| ())));
     let live = store

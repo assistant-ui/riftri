@@ -70,6 +70,7 @@ impl Scene {
             scene.fixture.add_request(&scene.view, &scene.commits[0]),
             None,
             true,
+            None,
         )
         .expect("managed view");
         scene
@@ -690,7 +691,7 @@ fn add_scenario(tc: TestCase, phases: &[AddWorktreePhase]) {
         }
     };
     let stopped =
-        add_worktree_inner(request.clone(), Some(phase), false).expect_err("stop the add");
+        add_worktree_inner(request.clone(), Some(phase), false, None).expect_err("stop the add");
     assert!(injected(&stopped), "{stopped}");
     let journal = scene.only_journal("operations");
     let materialized = view.join("tracked.txt").is_file();
@@ -734,7 +735,7 @@ fn add_scenario(tc: TestCase, phases: &[AddWorktreePhase]) {
             let mut second = request.clone();
             second.mode = WorktreeMode::Detached;
             second.revision = OsString::from(&scene.commits[0]);
-            let _ = add_worktree_inner(second, None, true);
+            let _ = add_worktree_inner(second, None, true, None);
         }
         AddInterference::Retargeted(field) => scene.retarget(&journal, field),
         _ => {}

@@ -28,6 +28,8 @@ const CACHED_ADD_BUDGET: usize = 13;
 const CACHED_EXISTING_BRANCH_ADD_BUDGET: usize = 15;
 /// Named revisions share HEAD's lookup; branch creation keeps its safety checks.
 const CACHED_NEW_BRANCH_ADD_BUDGET: usize = 15;
+/// Git invocations for a cached detached HEAD add through the shim.
+const SHIM_ADD_BUDGET: usize = 14;
 
 fn git(path: &Path, arguments: &[&str]) -> Output {
     let output = Command::new("git")
@@ -613,4 +615,55 @@ fn lifecycle_commands_stay_within_their_git_invocation_budgets() {
     let listed = String::from_utf8(git(&repository, &["worktree", "list", "--porcelain"]).stdout)
         .expect("UTF-8 listing");
     assert_eq!(listed.matches("\nworktree ").count(), 2, "{listed}");
+
+    // Different commits with the same tree exercise both targets on a warm base.
+    git(&repository, &["branch", "existing"]);
+    git(
+        &repository,
+        &["commit", "--allow-empty", "-qm", "advance HEAD"],
+    );
+    let detached = view("shim-detached");
+    let existing = view("shim-existing");
+    for (path, arguments, revision, budget) in [
+        (
+            &detached,
+            &["worktree", "add", "--detach", detached.as_str(), "HEAD"][..],
+            "HEAD",
+            SHIM_ADD_BUDGET,
+        ),
+        // The shim identifies the branch. The add checks its target before and after registration.
+        (
+            &existing,
+            &["worktree", "add", existing.as_str(), "existing"][..],
+            "existing",
+            SHIM_ADD_BUDGET + 3,
+        ),
+    ] {
+        let calls = run_shim_with_counted_git(
+            &repository,
+            arguments,
+            &shim_directory,
+            &real_git,
+            &log(revision),
+        );
+        assert_budget(
+            &format!("shim add {revision}"),
+            &calls,
+            budget + legacy_attribute_index,
+        );
+        let path = Path::new(path);
+        assert_eq!(
+            git(path, &["rev-parse", "HEAD"]).stdout,
+            git(&repository, &["rev-parse", revision]).stdout
+        );
+        assert_eq!(
+            git(path, &["rev-parse", "--abbrev-ref", "HEAD"]).stdout,
+            format!("{revision}\n").as_bytes()
+        );
+        assert!(
+            git(path, &["status", "--porcelain=v1", "--untracked-files=all"])
+                .stdout
+                .is_empty()
+        );
+    }
 }

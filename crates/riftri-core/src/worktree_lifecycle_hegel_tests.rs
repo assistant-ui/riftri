@@ -103,6 +103,7 @@ impl Lifecycle {
             machine.fixture.add_request(&view, &machine.commits[0]),
             None,
             true,
+            None,
         )
         .expect("initial view");
         machine
@@ -185,6 +186,7 @@ impl Lifecycle {
                 .add_request(&destination, &self.commits[commit]),
             fail_after,
             rollback,
+            None,
         );
         match result {
             Ok(added) => {

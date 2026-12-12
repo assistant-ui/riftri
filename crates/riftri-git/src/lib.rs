@@ -150,6 +150,13 @@ pub struct RepositoryInfo {
     pub clean: Option<bool>,
 }
 
+/// A repository inspection and the per-worktree Git directory that owns its HEAD.
+#[derive(Debug, Clone)]
+pub struct WorktreeInspection {
+    pub repository: RepositoryInfo,
+    pub git_dir: PathBuf,
+}
+
 /// Commit and tree IDs resolved by the real Git executable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ResolvedRevision {
@@ -392,6 +399,7 @@ enum Route {
 #[derive(Debug, Clone)]
 pub struct Git {
     command: PathBuf,
+    git_dir: Option<PathBuf>,
     /// The binary that read-only queries start instead of `command`, decided
     /// on the first query after [`allow_direct_queries`]; `None` once decided
     /// means `command` itself.
@@ -541,12 +549,30 @@ impl Git {
     pub fn new(command: impl Into<PathBuf>) -> Self {
         Self {
             command: command.into(),
+            git_dir: None,
             query: Arc::new(OnceLock::new()),
             #[cfg(test)]
             process_attempts: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             busy_starts: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Run Git against the selected worktree's administrative directory even if
+    /// the command's working directory would discover a different worktree.
+    pub fn with_git_dir(&self, git_dir: PathBuf) -> Self {
+        Self {
+            git_dir: Some(git_dir),
+            ..self.clone()
+        }
+    }
+
+    fn git_command(&self, executable: &Path) -> Command {
+        let mut command = Command::new(executable);
+        if let Some(git_dir) = &self.git_dir {
+            command.env("GIT_DIR", git_dir);
+        }
+        command
     }
 
     /// Start one process. This crate's tests write shell stand-ins for Git
@@ -636,7 +662,7 @@ impl Git {
     /// long-running Git — a `clone` or `fetch` still writing to the working
     /// tree — reparented to init with nothing left to stop it.
     pub fn passthrough(&self, arguments: &[OsString]) -> Result<ExitStatus, GitError> {
-        let mut command = Command::new(&self.command);
+        let mut command = self.git_command(&self.command);
         command.args(arguments);
         termination::run_forwarding_terminations(&mut command).map_err(|error| match error {
             termination::TerminationError::Wait(source) => GitError::Wait {
@@ -657,7 +683,18 @@ impl Git {
 
     /// Inspect a normal, linked, unborn, detached, or bare repository.
     pub fn inspect_repository(&self, path: &Path) -> Result<RepositoryInfo, GitError> {
-        self.inspect_repository_inner(path, false)
+        let mut info = self.inspect_repository_identity(path)?;
+        info.head_commit = self.resolve_optional_object(path, "HEAD^{commit}")?;
+        Ok(info)
+    }
+
+    /// Inspect the repository and retain the Git directory for later worktree-local queries.
+    pub fn inspect_worktree(&self, path: &Path) -> Result<WorktreeInspection, GitError> {
+        let mut worktree = self.inspect_worktree_identity(path)?;
+        worktree.repository.head_commit = self
+            .with_git_dir(worktree.git_dir.clone())
+            .resolve_optional_object(path, "HEAD^{commit}")?;
+        Ok(worktree)
     }
 
     /// Inspect a repository and resolve HEAD's commit and tree together.
@@ -670,22 +707,8 @@ impl Git {
         &self,
         path: &Path,
     ) -> Result<RepositoryInfo, GitError> {
-        self.inspect_repository_inner(path, true)
-    }
-
-    fn inspect_repository_inner(
-        &self,
-        path: &Path,
-        include_head_tree: bool,
-    ) -> Result<RepositoryInfo, GitError> {
         let mut info = self.inspect_repository_identity(path)?;
-        // HEAD remains an object-store health check, even when the caller
-        // plans to check out a different revision.
-        if include_head_tree {
-            self.populate_head_revision(path, &mut info)?;
-        } else {
-            info.head_commit = self.resolve_optional_object(path, "HEAD^{commit}")?;
-        }
+        self.populate_head_revision(path, &mut info)?;
         Ok(info)
     }
 
@@ -697,7 +720,23 @@ impl Git {
         path: &Path,
         revision: &OsStr,
     ) -> Result<(RepositoryInfo, Option<ResolvedRevision>), GitError> {
-        let mut info = self.inspect_repository_identity(path)?;
+        let worktree = self.inspect_worktree_identity(path)?;
+        self.with_git_dir(worktree.git_dir)
+            .resolve_for_add(path, worktree.repository, revision)
+    }
+
+    /// Resolve the current HEAD and add target in the inspected repository.
+    /// Bind earlier inspections with [`Self::with_git_dir`] so a redirected
+    /// working-tree root cannot select another HEAD.
+    pub fn resolve_for_add(
+        &self,
+        path: &Path,
+        mut info: RepositoryInfo,
+        revision: &OsStr,
+    ) -> Result<(RepositoryInfo, Option<ResolvedRevision>), GitError> {
+        // HEAD may have become unborn since the repository was inspected.
+        info.head_commit = None;
+        info.head_tree = None;
         if revision != OsStr::new("HEAD")
             && !must_resolve_before_peeling(revision)
             && !is_revision_walk(revision)
@@ -740,22 +779,38 @@ impl Git {
         Ok(())
     }
 
-    fn inspect_repository_identity(&self, path: &Path) -> Result<RepositoryInfo, GitError> {
-        // One invocation answers both identity questions; each Git subprocess
-        // costs more in spawn and startup than in work. The bare flag is a
-        // fixed `true`/`false` first line, so everything after it stays
-        // parseable as one path even when that path contains newlines — which
-        // is also why no second path query may join this call: two variable
-        // paths in newline-separated output cannot be told apart.
-        let output = match self.query(
-            Some(path),
-            &[
-                "rev-parse",
-                "--is-bare-repository",
-                "--path-format=absolute",
-                "--git-common-dir",
-            ],
-        ) {
+    /// Discover the worktree root, common Git directory, and bare flag.
+    /// HEAD fields remain unset until a separate revision lookup.
+    pub fn inspect_repository_identity(&self, path: &Path) -> Result<RepositoryInfo, GitError> {
+        self.read_repository_identity(path, None)
+    }
+
+    /// Discover both the shared repository identity and the directory holding
+    /// this worktree's refs, without looking up HEAD.
+    pub fn inspect_worktree_identity(&self, path: &Path) -> Result<WorktreeInspection, GitError> {
+        let mut git_dir = PathBuf::new();
+        let repository = self.read_repository_identity(path, Some(&mut git_dir))?;
+        Ok(WorktreeInspection {
+            repository,
+            git_dir,
+        })
+    }
+
+    fn read_repository_identity(
+        &self,
+        path: &Path,
+        worktree_git_dir: Option<&mut PathBuf>,
+    ) -> Result<RepositoryInfo, GitError> {
+        let mut arguments = vec![
+            "rev-parse",
+            "--is-bare-repository",
+            "--path-format=absolute",
+            "--git-common-dir",
+        ];
+        if worktree_git_dir.is_some() {
+            arguments.push("--absolute-git-dir");
+        }
+        let output = match self.query(Some(path), &arguments) {
             Ok(output) => output,
             Err(error) => {
                 // Standing outside any repository is a caller mistake, usually
@@ -797,17 +852,14 @@ impl Git {
                 });
             }
         };
-        // Mirror `path_output`: exactly one trailing newline belongs to Git, the
-        // rest of the bytes belong to the path.
-        let common_git_dir = remainder.strip_suffix(b"\n").unwrap_or(remainder);
-        if common_git_dir.is_empty() {
-            return Err(GitError::InvalidOutput {
-                context: "common Git directory",
-                detail: "path was empty".to_owned(),
-            });
-        }
-        let common_git_dir =
-            PathBuf::from(os_string_from_git(common_git_dir, "common Git directory")?);
+        let paths = remainder.strip_suffix(b"\n").unwrap_or(remainder);
+        let common_git_dir = if let Some(git_dir) = worktree_git_dir {
+            let (common, admin) = self.worktree_directories(path, paths)?;
+            *git_dir = admin;
+            common
+        } else {
+            git_path_from_bytes(paths, "common Git directory")?
+        };
         let root = if is_bare {
             None
         } else {
@@ -830,6 +882,39 @@ impl Git {
             // ask through `inspect_repository_for_report`.
             clean: None,
         })
+    }
+
+    // rev-parse prints paths verbatim, one per line. If either path contains
+    // a newline, read them individually to preserve every byte.
+    fn worktree_directories(
+        &self,
+        path: &Path,
+        paths: &[u8],
+    ) -> Result<(PathBuf, PathBuf), GitError> {
+        let mut lines = paths.split(|&byte| byte == b'\n');
+        match (lines.next(), lines.next(), lines.next()) {
+            (Some(common), Some(admin), None) => Ok((
+                git_path_from_bytes(common, "common Git directory")?,
+                git_path_from_bytes(admin, "worktree Git directory")?,
+            )),
+            (_, _, Some(_)) => {
+                let git_dir = self.query_path(
+                    Some(path),
+                    &["rev-parse", "--absolute-git-dir"],
+                    "worktree Git directory",
+                )?;
+                let common = self.with_git_dir(git_dir.clone()).query_path(
+                    Some(path),
+                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                    "common Git directory",
+                )?;
+                Ok((common, git_dir))
+            }
+            _ => Err(GitError::InvalidOutput {
+                context: "repository identity",
+                detail: "expected the common and per-worktree Git directories".to_owned(),
+            }),
+        }
     }
 
     /// Inspect a repository and additionally probe working-tree cleanliness.
@@ -1181,7 +1266,7 @@ impl Git {
     pub fn small_blob_reader(&self, path: &Path) -> Result<SmallBlobReader, GitError> {
         let stderr = tempfile::tempfile().map_err(|source| GitError::TemporaryState { source })?;
         let arguments = [OsString::from("cat-file"), OsString::from("--batch")];
-        let mut command = Command::new(&self.command);
+        let mut command = self.git_command(&self.command);
         command
             .args(&arguments)
             .current_dir(path)
@@ -2056,7 +2141,7 @@ impl Git {
         attributes.push(null_device);
         prefix.extend([OsString::from("-c"), attributes]);
         let run = |arguments: &[OsString]| -> Result<(), GitError> {
-            let mut command = Command::new(&self.command);
+            let mut command = self.git_command(&self.command);
             // Remove all inherited Git overrides, including config injection,
             // worktree/attribute sources, and another repository's common dir.
             for (name, _) in std::env::vars_os() {
@@ -2974,7 +3059,7 @@ impl Git {
         #[cfg(test)]
         self.process_attempts.fetch_add(1, Ordering::Relaxed);
         let command = |program: &Path| {
-            let mut command = Command::new(program);
+            let mut command = self.git_command(program);
             command.args(arguments).envs(environment.iter().copied());
             if let Some(path) = path {
                 command.current_dir(path);
@@ -3021,7 +3106,7 @@ impl Git {
 
         #[cfg(test)]
         self.process_attempts.fetch_add(1, Ordering::Relaxed);
-        let mut command = Command::new(&self.command);
+        let mut command = self.git_command(&self.command);
         command
             .args(arguments)
             .envs(environment.iter().copied())
@@ -3094,6 +3179,10 @@ fn retry_config_read<T>(mut query: impl FnMut() -> Result<T, GitError>) -> Resul
 /// newline belongs to Git; every other byte belongs to the path.
 fn path_output(output: &Output, context: &'static str) -> Result<PathBuf, GitError> {
     let bytes = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    git_path_from_bytes(bytes, context)
+}
+
+fn git_path_from_bytes(bytes: &[u8], context: &'static str) -> Result<PathBuf, GitError> {
     if bytes.is_empty() {
         return Err(GitError::InvalidOutput {
             context,
@@ -5226,6 +5315,44 @@ mod tests {
             git.inspect_repository_for_add(fixture.path(), OsStr::new("missing")),
             Err(super::GitError::UnreadableObject { .. })
         ));
+    }
+
+    #[test]
+    fn resolve_for_add_reads_head_again_after_it_moves() {
+        let fixture = RepositoryFixture::committed();
+        let path = fixture.path();
+        git(path, &["branch", "original"]);
+        let client = Git::default();
+        let planned = client.inspect_repository(path).unwrap();
+        let original = client
+            .resolve_revision(path, OsStr::new("original"))
+            .unwrap();
+        fs::write(path.join("tracked.txt"), "second\n").unwrap();
+        git(path, &["commit", "-am", "second"]);
+        let head = client.resolve_revision(path, OsStr::new("HEAD")).unwrap();
+
+        let (info, requested) = client
+            .resolve_for_add(path, planned, OsStr::new("original"))
+            .unwrap();
+        assert_eq!(info.head_commit, Some(head.commit));
+        assert_eq!(info.head_tree, Some(head.tree));
+        assert_eq!(requested, Some(original));
+    }
+
+    #[test]
+    fn resolve_for_add_discards_a_head_that_became_unborn() {
+        let fixture = RepositoryFixture::committed();
+        let path = fixture.path();
+        let client = Git::default();
+        let planned = client.inspect_repository_with_head_tree(path).unwrap();
+        git(path, &["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+
+        let (info, requested) = client
+            .resolve_for_add(path, planned, OsStr::new("HEAD"))
+            .unwrap();
+        assert_eq!(info.head_commit, None);
+        assert_eq!(info.head_tree, None);
+        assert_eq!(requested, None);
     }
 
     #[test]
@@ -8168,10 +8295,7 @@ mod tests {
         }
     }
 
-    /// The identity probe reads a bare flag and the common Git directory from
-    /// one invocation, split at the first newline. A repository path that
-    /// itself contains a newline is the case that split must not corrupt —
-    /// and the reason no second path query may ever join that invocation.
+    /// A newline in an administrative path must survive identity discovery.
     #[cfg(unix)]
     #[test]
     fn inspects_a_repository_whose_path_contains_a_newline() {
@@ -8180,10 +8304,13 @@ mod tests {
         fs::create_dir(&repository).expect("create repository directory");
         git(&repository, &["init", "--quiet"]);
 
-        let inspected = Git::default()
+        let client = Git::default();
+        let inspected = client
             .inspect_repository(&repository)
             .expect("inspect repository with newline in its path");
-
+        let worktree = client.inspect_worktree(&repository).unwrap();
+        assert_eq!(worktree.repository, inspected);
+        assert_eq!(worktree.git_dir, inspected.identity.common_git_dir);
         assert!(!inspected.is_bare);
         assert_eq!(
             inspected

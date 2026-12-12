@@ -109,7 +109,8 @@ fn a_verb_finishes_or_refuses_without_touching_its_target(tc: TestCase) {
     };
     let mut path = view.clone();
     if !matches!(target, Target::PlainWorktree | Target::MainWorktree) {
-        add_worktree_inner(fixture.add_request(&view, &commit), None, true).expect("managed view");
+        add_worktree_inner(fixture.add_request(&view, &commit), None, true, None)
+            .expect("managed view");
     }
     match target {
         Target::Managed => {}
@@ -124,12 +125,14 @@ fn a_verb_finishes_or_refuses_without_touching_its_target(tc: TestCase) {
                 fixture.add_request(&fixture.path("other"), &commit),
                 None,
                 true,
+                None,
             )
             .expect("another managed view");
         }
         Target::Missing => path = fixture.path("never-created"),
         Target::MainWorktree => {
-            add_worktree_inner(fixture.add_request(&view, &commit), None, true).expect("view");
+            add_worktree_inner(fixture.add_request(&view, &commit), None, true, None)
+                .expect("view");
             path = repository.clone();
         }
         Target::Unregistered => {
@@ -295,7 +298,8 @@ fn prune_runs_only_while_managed_views_are_in_place(tc: TestCase) {
     let repository = fixture.repository.clone();
     let view = fixture.path("view");
     let stale = fixture.path("stale");
-    add_worktree_inner(fixture.add_request(&view, &commit), None, true).expect("managed view");
+    add_worktree_inner(fixture.add_request(&view, &commit), None, true, None)
+        .expect("managed view");
     git(
         &repository,
         &[

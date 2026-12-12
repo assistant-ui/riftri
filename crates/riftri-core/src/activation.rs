@@ -12,14 +12,14 @@ use std::{fs::File, io};
 
 pub use riftri_git::SHIM_ACTIVE_ENV;
 use riftri_git::termination::TerminationError;
-use riftri_git::{Git, GitError, RepositoryInfo};
+use riftri_git::{Git, GitError, RepositoryInfo, WorktreeInspection};
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::worktree::{
-    AccountingScope, git_command_root, managed_worktree_paths_in, move_worktree_inspected,
-    prune_worktrees_inspected, remove_worktree_inspected, repository_state_directories_with_git,
-    storage_accounting_scoped,
+    AccountingScope, add_worktree_inspected, git_command_root, managed_worktree_paths_in,
+    move_worktree_inspected, prune_worktrees_inspected, remove_worktree_inspected,
+    repository_state_directories_with_git, storage_accounting_scoped,
 };
 use crate::{
     AddWorktreeRequest, AddWorktreeResult, MoveWorktreeRequest, MoveWorktreeResult,
@@ -232,10 +232,10 @@ pub fn plan_git_command(
 }
 
 /// The directory the proxy inspected while planning, and that inspection.
-type InspectedRepository = (PathBuf, RepositoryInfo);
+type InspectedRepository = (PathBuf, WorktreeInspection);
 
 /// [`plan_git_command`], also handing back the repository inspection an
-/// optimized remove, move, or prune was planned from. That inspection already
+/// optimized lifecycle command was planned from. That inspection already
 /// health-checked HEAD, and the lifecycle command reuses it instead of
 /// inspecting the same directory again.
 fn plan_git_command_recording(
@@ -363,9 +363,9 @@ fn plan_command_reading(
     // `repository` let `git --git-dir=<repository>/.git worktree remove
     // --force ./view` from elsewhere be checked against the wrong path.
     let directory = context.repository.as_path();
-    let (activation, repository_info) = match proxy {
+    let (activation, worktree) = match proxy {
         ProxyRepository::Absent => return Ok(GitProxyPlan::Passthrough),
-        ProxyRepository::Inspected(activation, repository_info) => (activation, repository_info),
+        ProxyRepository::Inspected(activation, worktree) => (activation, worktree),
         ProxyRepository::Unhealthy { enabled, error } => {
             let subcommand = arguments
                 .get(context.command_index + 1)
@@ -397,21 +397,21 @@ fn plan_command_reading(
         )?,
         "remove" => plan_enabled_remove(
             &repository,
-            &repository_info,
+            &worktree.repository,
             directory,
             &arguments[context.command_index + 2..],
             context.global_options.optimization_compatible(),
         )?,
         "move" => plan_enabled_move(
             &repository,
-            &repository_info,
+            &worktree.repository,
             directory,
             &arguments[context.command_index + 2..],
             context.global_options.optimization_compatible(),
         )?,
         "prune" => plan_enabled_prune(
             &repository,
-            &repository_info,
+            &worktree.repository,
             &arguments[context.command_index + 2..],
             context.global_options,
         )?,
@@ -421,12 +421,13 @@ fn plan_command_reading(
     // inspected, so the lifecycle command can reuse the inspection.
     if matches!(
         plan,
-        GitProxyPlan::OptimizedRemove(_)
+        GitProxyPlan::OptimizedAdd { .. }
+            | GitProxyPlan::OptimizedRemove(_)
             | GitProxyPlan::OptimizedForceRemove(_)
             | GitProxyPlan::OptimizedMove(_)
             | GitProxyPlan::OptimizedPrune(_)
     ) {
-        *inspected = Some((repository, repository_info));
+        *inspected = Some((repository, worktree));
     }
     Ok(plan)
 }
@@ -450,7 +451,12 @@ pub fn proxy_git_command(
             Git::default().passthrough(arguments)?,
         ))),
         GitProxyPlan::OptimizedAdd { request, quiet } => {
-            match add_worktree_with_metadata(request, WorktreeMetadata::from_environment()?) {
+            let metadata = WorktreeMetadata::from_environment()?;
+            let result = match inspected_for(&request.repository) {
+                Some(repository) => add_worktree_inspected(request, metadata, repository),
+                None => add_worktree_with_metadata(request, metadata),
+            };
+            match result {
                 Ok(result) => Ok(GitProxyOutcome::OptimizedAdd { result, quiet }),
                 // `HEAD` has no commit, so there is nothing to clone. The refusal
                 // comes before anything is recorded or created, so let Git decide,
@@ -464,25 +470,25 @@ pub fn proxy_git_command(
         }
         GitProxyPlan::OptimizedRemove(request) => Ok(GitProxyOutcome::OptimizedRemove(
             match inspected_for(&request.repository) {
-                Some(repository) => remove_worktree_inspected(request, repository, false)?,
+                Some(worktree) => remove_worktree_inspected(request, worktree.repository, false)?,
                 None => remove_worktree(request)?,
             },
         )),
         GitProxyPlan::OptimizedForceRemove(request) => Ok(GitProxyOutcome::OptimizedRemove(
             match inspected_for(&request.repository) {
-                Some(repository) => remove_worktree_inspected(request, repository, true)?,
+                Some(worktree) => remove_worktree_inspected(request, worktree.repository, true)?,
                 None => force_remove_worktree(request)?,
             },
         )),
         GitProxyPlan::OptimizedMove(request) => Ok(GitProxyOutcome::OptimizedMove(
             match inspected_for(&request.repository) {
-                Some(repository) => move_worktree_inspected(request, repository)?,
+                Some(worktree) => move_worktree_inspected(request, worktree.repository)?,
                 None => move_worktree(request)?,
             },
         )),
         GitProxyPlan::OptimizedPrune(request) => Ok(GitProxyOutcome::OptimizedPrune(
             match inspected_for(&request.repository) {
-                Some(repository) => prune_worktrees_inspected(request, repository)?,
+                Some(worktree) => prune_worktrees_inspected(request, worktree.repository)?,
                 None => prune_worktrees(request)?,
             },
         )),
@@ -1319,7 +1325,7 @@ enum ProxyRepository {
     /// No repository here at all: every command is ordinary Git.
     Absent,
     /// A healthy repository, inspected, with the inspection itself.
-    Inspected(RepositoryActivation, RepositoryInfo),
+    Inspected(RepositoryActivation, WorktreeInspection),
     /// A repository exists but could not be inspected. For an enabled
     /// repository this must fail closed on lifecycle commands: treating the
     /// error as "no repository" let `git worktree remove --force <managed>`
@@ -1329,13 +1335,14 @@ enum ProxyRepository {
 
 fn activation_for_proxy(path: &Path) -> Result<ProxyRepository, ActivationError> {
     let git = Git::default();
-    let repository = match git.inspect_repository(path) {
-        Ok(repository) => repository,
+    let worktree = match git.inspect_worktree(path) {
+        Ok(worktree) => worktree,
         Err(error) => return uninspected_for_proxy(&git, path, error),
     };
+    let repository = &worktree.repository;
     // A bare repository has no working-tree root, but Riftri manages its
     // worktrees from its Git directory, so it is planned like any other.
-    let Some(root) = git_command_root(&repository).map(Path::to_path_buf) else {
+    let Some(root) = git_command_root(repository).map(Path::to_path_buf) else {
         return Ok(ProxyRepository::Absent);
     };
     // Read the opt-in from the common Git directory, not from `root`:
@@ -1358,7 +1365,7 @@ fn activation_for_proxy(path: &Path) -> Result<ProxyRepository, ActivationError>
             common_git_dir: repository.identity.common_git_dir.clone(),
             enabled,
         },
-        repository,
+        worktree,
     ))
 }
 
