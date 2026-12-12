@@ -1162,13 +1162,21 @@ fn install_durable_git_shim(
     }
 
     let destination = directory.join("git.exe");
-    if let Ok(metadata) = fs::symlink_metadata(&destination)
-        && (!metadata.is_file() || is_windows_reparse_point(&metadata))
-    {
-        return Err(shell_error(format!(
-            "shell Git shim is not a regular non-reparse file: {}",
-            destination.display()
-        )));
+    if let Ok(metadata) = fs::symlink_metadata(&destination) {
+        if !metadata.is_file() || is_windows_reparse_point(&metadata) {
+            return Err(shell_error(format!(
+                "shell Git shim is not a regular non-reparse file: {}",
+                destination.display()
+            )));
+        }
+        // A profile-evaluated hook runs in every new session. Rewriting an
+        // identical shim costs a full executable copy and flush, and can fail
+        // while another session is still running that shim.
+        if metadata.len() == source_metadata.len()
+            && files_have_identical_contents(current_executable, &destination, metadata.len())
+        {
+            return Ok(destination);
+        }
     }
 
     let mut temporary = tempfile::Builder::new()
@@ -1196,6 +1204,36 @@ fn install_durable_git_shim(
         return Err(error);
     }
     Ok(destination)
+}
+
+/// Report whether both files hold exactly `length` identical bytes.
+///
+/// Any open or read error, short read, or trailing byte reports `false`, so the
+/// caller falls back to rewriting the shim.
+#[cfg(any(target_os = "windows", test))]
+fn files_have_identical_contents(first: &Path, second: &Path, length: u64) -> bool {
+    use std::io::Read;
+
+    const CHUNK: usize = 64 * 1024;
+
+    let (Ok(mut first), Ok(mut second)) = (fs::File::open(first), fs::File::open(second)) else {
+        return false;
+    };
+    let mut first_buffer = vec![0; CHUNK];
+    let mut second_buffer = vec![0; CHUNK];
+    let mut remaining = length;
+    while remaining > 0 {
+        let size = usize::try_from(remaining).map_or(CHUNK, |remaining| remaining.min(CHUNK));
+        if first.read_exact(&mut first_buffer[..size]).is_err()
+            || second.read_exact(&mut second_buffer[..size]).is_err()
+            || first_buffer[..size] != second_buffer[..size]
+        {
+            return false;
+        }
+        remaining -= size as u64;
+    }
+    matches!(first.read(&mut first_buffer[..1]), Ok(0))
+        && matches!(second.read(&mut second_buffer[..1]), Ok(0))
 }
 
 #[cfg(target_os = "windows")]
@@ -2807,9 +2845,50 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        BYPASS_ENV, GitProxyPlan, disable_repository, enable_repository, plan_git_command,
-        repository_activation,
+        BYPASS_ENV, GitProxyPlan, disable_repository, enable_repository,
+        files_have_identical_contents, plan_git_command, repository_activation,
     };
+
+    #[test]
+    fn identical_contents_require_every_byte_and_the_exact_length() {
+        let directory = tempdir().expect("comparison directory");
+        // Span several 64 KiB chunks plus a partial tail.
+        let bytes: Vec<u8> = (0..200_003u32).map(|index| (index % 251) as u8).collect();
+        let length = bytes.len() as u64;
+        let source = directory.path().join("source");
+        let same = directory.path().join("same");
+        let last_byte = directory.path().join("last-byte");
+        let first_chunk = directory.path().join("first-chunk");
+        let longer = directory.path().join("longer");
+        let shorter = directory.path().join("shorter");
+        fs::write(&source, &bytes).expect("write source");
+        fs::write(&same, &bytes).expect("write identical copy");
+        let mut changed = bytes.clone();
+        *changed.last_mut().expect("last byte") ^= 1;
+        fs::write(&last_byte, &changed).expect("write last-byte change");
+        let mut changed = bytes.clone();
+        changed[0] ^= 1;
+        fs::write(&first_chunk, &changed).expect("write first-byte change");
+        let mut changed = bytes.clone();
+        changed.push(0);
+        fs::write(&longer, &changed).expect("write longer copy");
+        fs::write(&shorter, &bytes[..bytes.len() - 1]).expect("write shorter copy");
+
+        assert!(files_have_identical_contents(&source, &same, length));
+        assert!(!files_have_identical_contents(&source, &last_byte, length));
+        assert!(!files_have_identical_contents(
+            &source,
+            &first_chunk,
+            length
+        ));
+        assert!(!files_have_identical_contents(&source, &longer, length));
+        assert!(!files_have_identical_contents(&source, &shorter, length));
+        assert!(!files_have_identical_contents(
+            &source,
+            &directory.path().join("missing"),
+            length
+        ));
+    }
     #[cfg(unix)]
     use super::{
         PROCESS_SHIM_DIR_ENV, PROCESS_SHIM_DIR_PREFIX, REAL_GIT_MARKER_FILE, SHELL_SHIM_DIR_ENV,

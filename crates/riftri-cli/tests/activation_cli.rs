@@ -1695,6 +1695,109 @@ Write-Output 'deactivated=true'
     assert!(stdout.contains("deactivated=true"));
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn powershell_hook_keeps_an_identical_shim_and_replaces_a_different_one() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::time::{Duration, SystemTime};
+
+    let fixture = RepositoryFixture::new();
+    let cache = tempfile::tempdir().expect("PowerShell hook cache");
+    let binary = fs::read(env!("CARGO_BIN_EXE_riftri")).expect("read Riftri binary");
+    let shim = cache.path().join("shims").join("v1").join("git.exe");
+    let evaluate_hook = || {
+        let output = fresh_shell_command(env!("CARGO_BIN_EXE_riftri"))
+            .args(["shell", "hook", "powershell"])
+            .current_dir(fixture.directory.path())
+            .env("RIFTRI_CACHE_DIR", cache.path())
+            .output()
+            .expect("run PowerShell hook");
+        assert!(
+            output.status.success(),
+            "PowerShell hook failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("UTF-8 PowerShell hook")
+    };
+
+    let hook = evaluate_hook();
+    assert_eq!(fs::read(&shim).expect("read installed shim"), binary);
+
+    // A rewrite would replace the shim with a freshly written file, so a
+    // sentinel modification time survives only when the hook leaves it alone.
+    let sentinel = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let set_sentinel = || {
+        fs::File::options()
+            .write(true)
+            .open(&shim)
+            .expect("open shim for timestamp")
+            .set_modified(sentinel)
+            .expect("set shim sentinel timestamp");
+    };
+    let modified = || {
+        fs::metadata(&shim)
+            .expect("inspect shim")
+            .modified()
+            .expect("shim modification time")
+    };
+    set_sentinel();
+    evaluate_hook();
+    assert_eq!(modified(), sentinel, "identical shim was rewritten");
+    assert_eq!(fs::read(&shim).expect("read kept shim"), binary);
+
+    let mut same_length = binary.clone();
+    *same_length.last_mut().expect("nonempty binary") ^= 1;
+    fs::write(&shim, &same_length).expect("write same-length foreign shim");
+    evaluate_hook();
+    assert_eq!(fs::read(&shim).expect("read replaced shim"), binary);
+
+    fs::write(&shim, b"not riftri").expect("write short foreign shim");
+    evaluate_hook();
+    assert_eq!(fs::read(&shim).expect("read replaced shim"), binary);
+
+    // Another session may still be running the shim when a new one starts.
+    let real_git = hook
+        .lines()
+        .find_map(|line| line.strip_prefix("$env:RIFTRI_REAL_GIT = '"))
+        .and_then(|value| value.strip_suffix('\''))
+        .map(|value| value.replace("''", "'"))
+        .expect("hook records the real Git");
+    // Windows refuses write opens of a running image, so stamp it first.
+    set_sentinel();
+    let mut running = fresh_shell_command(&shim)
+        .args(["cat-file", "--batch-check"])
+        .current_dir(&fixture.repository)
+        .env("RIFTRI_SHIM_ACTIVE", "1")
+        .env("RIFTRI_REAL_GIT", &real_git)
+        .env(
+            "RIFTRI_SHELL_SHIM_DIR",
+            shim.parent().expect("shim directory"),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start shim");
+    let mut stdin = running.stdin.take().expect("shim stdin");
+    let mut stdout = BufReader::new(running.stdout.take().expect("shim stdout"));
+    writeln!(stdin, "HEAD").expect("send cat-file request");
+    stdin.flush().expect("flush cat-file request");
+    let mut response = String::new();
+    stdout
+        .read_line(&mut response)
+        .expect("read cat-file response");
+    assert!(
+        response.contains(" commit "),
+        "unexpected response: {response}"
+    );
+
+    evaluate_hook();
+    assert_eq!(modified(), sentinel, "running identical shim was rewritten");
+
+    drop(stdin);
+    assert!(running.wait().expect("wait for shim").success());
+}
+
 #[test]
 fn enabled_unsupported_add_fails_without_falling_back() {
     let fixture = RepositoryFixture::new();
