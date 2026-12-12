@@ -3,10 +3,9 @@
 //
 //   node examples/parallel-tasks/run.mjs <repository> [count] [concurrency]
 //
-// Riftri coordinates concurrent adds of the same base with per-base locks: one
-// process materializes it, the rest verify and reuse. You do not need a lock
-// of your own. Watch `reused_base` in the output — exactly one add pays for
-// materialization and the rest are cheap.
+// By default, five adds run concurrently. Riftri locks each base so that
+// only one add materializes a missing base and the rest reuse it. If the
+// base is already cached at startup, every add reports `reused_base=true`.
 
 import path from "node:path";
 import { riftri } from "../lib/riftri.mjs";
@@ -61,17 +60,18 @@ async function main() {
     try {
       const report = await addWithRetry(destination, `agent/${task}`);
       console.log(`  ${task}: ${report.backend} reused_base=${report.reused_base}`);
-      return { task, destination, ok: true };
+      return { task, destination, ok: true, reused_base: report.reused_base };
     } catch (error) {
       console.error(`  ${task}: ${error.message}`);
       return { task, destination, ok: false };
     }
   });
-  console.log(`created ${created.filter((r) => r.ok).length}/${count} in ${Date.now() - started}ms`);
+  const successful = created.filter((r) => r.ok);
+  console.log(`created ${successful.length}/${count} in ${Date.now() - started}ms`);
 
-  // One base materialized, the rest reused — that is the whole point.
-  const reused = created.filter((r) => r.ok).length - 1;
-  console.log(`bases materialized: 1, reused: ${Math.max(reused, 0)}`);
+  const materialized = successful.filter((r) => r.reused_base === false).length;
+  const reused = successful.filter((r) => r.reused_base === true).length;
+  console.log(`bases materialized: ${materialized}, reused: ${reused}`);
 
   // What did it actually cost? Riftri reports real allocation per worktree.
   const inventory = await riftri(["worktree", "list"], { cwd: repository });
@@ -81,7 +81,7 @@ async function main() {
   );
   console.log(`${inventory?.worktrees?.length ?? 0} managed worktrees, ${total} bytes allocated`);
 
-  await pool(created.filter((r) => r.ok), concurrency, async ({ destination }) => {
+  await pool(successful, concurrency, async ({ destination }) => {
     await riftri(["worktree", "remove", destination], { cwd: repository });
   });
   await riftri(["gc", "--apply", "--yes"], { cwd: repository });

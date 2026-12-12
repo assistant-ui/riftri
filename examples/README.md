@@ -37,8 +37,10 @@ installed at all, the runner uses plain `git worktree add` and keeps going.
 Both paths produce a real worktree. This is what makes Riftri safe to adopt as
 a default rather than a requirement.
 
-**parallel-tasks** — six concurrent adds, one of which materializes the
-immutable base while the rest reuse it. Per-base locks handle the
+**parallel-tasks** runs five concurrent adds by default. If the immutable base
+is missing, one add materializes it and the other four reuse it. If the base is
+already cached at startup, all five reuse it. The summary counts the
+`reused_base` values from successful adds. Per-base locks handle the
 coordination, so the example has no locking of its own. It retries only
 `worktree-busy`, which is the one failure where waiting helps, and never
 retries a policy refusal, which is deterministic.
