@@ -70,6 +70,7 @@ impl Stage {
                     .add_request(&stage.another, &stage.scene.commits[1]),
                 Some(AddWorktreePhase::ViewCreated),
                 false,
+                None,
             )
             .map(|_| ()),
             Verb::Repair(Pending::Removal) => {
@@ -135,6 +136,7 @@ impl Stage {
                     .add_request(&self.another, &self.scene.commits[1]),
                 None,
                 true,
+                None,
             )
             .map(|_| 0),
             Verb::Collect => garbage_collect(&self.scene.fixture.state, true).map(|_| 0),
@@ -541,7 +543,7 @@ fn an_uninspectable_info_directory_refuses_the_add(tc: TestCase) {
     tc.note(&format!("{shape:?}, attributes file {with_attributes}"));
     let request = scene.fixture.add_request(&scene.view, &scene.commits[0]);
 
-    let refused = add_worktree_inner(request.clone(), None, true);
+    let refused = add_worktree_inner(request.clone(), None, true, None);
     restore.undo();
     let error = refused.expect_err("an add trusted attributes it could not inspect");
     assert!(matches!(error, WorktreeError::Unsupported(_)), "{error:?}");
@@ -552,7 +554,7 @@ fn an_uninspectable_info_directory_refuses_the_add(tc: TestCase) {
         fs::remove_file(&info).unwrap();
         fs::rename(&aside, &info).unwrap();
     }
-    add_worktree_inner(request, None, true).expect("an ordinary info directory");
+    add_worktree_inner(request, None, true, None).expect("an ordinary info directory");
     assert_eq!(
         fs::read(scene.view.join("tracked.txt")).unwrap(),
         b"first\n"

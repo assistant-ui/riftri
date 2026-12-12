@@ -7,6 +7,12 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Changed
 
+- Intercepted `git worktree add` reuses the repository identity the shim
+  inspected while planning. In a standard non-bare checkout this saves two Git
+  processes per add. The add resolves HEAD and the target in the originating
+  worktree at execution time, even when `core.worktree` points at a sibling
+  with a different HEAD. It refuses the add if the root belongs to another
+  repository.
 - `riftri worktree list` (and `--all-states`) measures only the live views
   and no longer walks immutable bases, whose sizes it never printed. Planning
   a `git worktree prune` through the shim reads only journal counts and

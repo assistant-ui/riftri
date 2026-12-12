@@ -716,7 +716,7 @@ pub fn add_worktree_with_metadata(
     metadata: WorktreeMetadata,
 ) -> Result<AddWorktreeResult, WorktreeError> {
     validate_lifecycle_git_environment()?;
-    add_worktree_inner_with_metadata(request, metadata, None, true)
+    add_worktree_inner_with_metadata(request, metadata, None, true, None)
 }
 
 /// Refuse a proposed new-worktree destination with exactly the refusals
@@ -807,6 +807,16 @@ pub fn prune_worktrees(
 // command, health-checking HEAD as it does. These entry points reuse that
 // inspection rather than repeating it; each refuses the same Git environment
 // as its public counterpart, before anything else.
+
+/// [`add_worktree_with_metadata`] with `request.repository` already inspected.
+pub(crate) fn add_worktree_inspected(
+    request: AddWorktreeRequest,
+    metadata: WorktreeMetadata,
+    repository: riftri_git::WorktreeInspection,
+) -> Result<AddWorktreeResult, WorktreeError> {
+    validate_lifecycle_git_environment()?;
+    add_worktree_inner_with_metadata(request, metadata, None, true, Some(repository))
+}
 
 /// [`remove_worktree`] or [`force_remove_worktree`] with `request.repository`
 /// already inspected.
@@ -4550,6 +4560,7 @@ fn add_worktree_inner_with_metadata(
     _metadata: WorktreeMetadata,
     _fail_after: Option<AddWorktreePhase>,
     _rollback_on_error: bool,
+    _inspected: Option<riftri_git::WorktreeInspection>,
 ) -> Result<AddWorktreeResult, WorktreeError> {
     Err(WorktreeError::Unsupported(
         "this build has no supported native copy-on-write worktree backend".to_owned(),
@@ -4565,12 +4576,14 @@ fn add_worktree_inner(
     request: AddWorktreeRequest,
     fail_after: Option<AddWorktreePhase>,
     rollback_on_error: bool,
+    inspected: Option<riftri_git::WorktreeInspection>,
 ) -> Result<AddWorktreeResult, WorktreeError> {
     add_worktree_inner_with_metadata(
         request,
         WorktreeMetadata::new(),
         fail_after,
         rollback_on_error,
+        inspected,
     )
 }
 
@@ -4580,6 +4593,7 @@ fn add_worktree_inner_with_metadata(
     metadata: WorktreeMetadata,
     fail_after: Option<AddWorktreePhase>,
     rollback_on_error: bool,
+    inspected: Option<riftri_git::WorktreeInspection>,
 ) -> Result<AddWorktreeResult, WorktreeError> {
     let git = Git::default();
     // An existing-branch add checks out the branch, as `git worktree add
@@ -4593,13 +4607,43 @@ fn add_worktree_inner_with_metadata(
         }
         WorktreeMode::NewBranch(_) | WorktreeMode::Detached => request.revision.clone(),
     };
-    let (repository, pre_resolved) =
-        git.inspect_repository_for_add(&request.repository, &requested)?;
+    let worktree = match inspected {
+        Some(info) => info,
+        None => git.inspect_worktree_identity(&request.repository)?,
+    };
+    let repository = worktree.repository;
     let repository_root = git_command_root(&repository)
         .map(Path::to_path_buf)
         .ok_or_else(|| {
             WorktreeError::InvalidRequest("Git did not report a working-tree root".to_owned())
         })?;
+    let common_dir = &repository.identity.common_git_dir;
+    let registered_worktrees = git.list_worktrees(&repository_root)?;
+    // core.worktree can point into another repository. Git lists its main
+    // worktree first, so standard layouts identify the common directory
+    // without another query. Ask Git directly for other layouts.
+    let same_repository = registered_worktrees.first().is_some_and(|main| {
+        if main.bare {
+            same_directory(&main.path, common_dir)
+        } else {
+            same_directory(&main.path.join(".git"), common_dir)
+        }
+    });
+    if !same_repository {
+        let actual = git.inspect_repository_identity(&repository_root)?;
+        if !same_directory(common_dir, &actual.identity.common_git_dir) {
+            return Err(WorktreeError::InvalidRequest(format!(
+                "worktree root {} opens a different repository from {}; check `core.worktree`",
+                repository_root.display(),
+                common_dir.display()
+            )));
+        }
+    }
+    // The caller's symlink can move, and core.worktree can name a sibling
+    // with its own HEAD. Pin ref lookups and registration to the original Git directory.
+    let origin = git.with_git_dir(worktree.git_dir);
+    let (repository, pre_resolved) =
+        origin.resolve_for_add(&repository_root, repository, &requested)?;
     let destination =
         normalize_new_destination(&request.destination, DestinationRules::WorktreeAdd)?;
     let resolved = if let Some(resolved) = pre_resolved {
@@ -4607,14 +4651,15 @@ fn add_worktree_inner_with_metadata(
     } else if requested == OsStr::new("HEAD") {
         match (repository.head_commit.clone(), repository.head_tree.clone()) {
             (Some(commit), Some(tree)) => ResolvedRevision { commit, tree },
-            _ => resolve_requested_revision(&git, &repository_root, &requested)?,
+            _ => resolve_requested_revision(&origin, &repository_root, &requested)?,
         }
     } else if let WorktreeMode::ExistingBranch(branch) = &request.mode {
         // Resolving the fully qualified branch already answers whether it
         // exists. Keep the later target lookup as a race-safety recheck, but
         // do not spawn an earlier existence-only process whose answer would
         // immediately be discarded.
-        git.resolve_requested_revision(&repository_root, &requested)?
+        origin
+            .resolve_requested_revision(&repository_root, &requested)?
             .ok_or_else(|| {
                 WorktreeError::InvalidRequest(format!(
                     "existing local branch does not exist: {}",
@@ -4622,7 +4667,7 @@ fn add_worktree_inner_with_metadata(
                 ))
             })?
     } else {
-        resolve_requested_revision(&git, &repository_root, &requested)?
+        resolve_requested_revision(&origin, &repository_root, &requested)?
     };
     // The mirror of the existing-branch check below. Git enforces this too,
     // but only after Riftri has journaled the add, so the refusal arrived as
@@ -4657,7 +4702,6 @@ fn add_worktree_inner_with_metadata(
     // Git also refuses a destination it still registers, even once the
     // directory is gone, but only after Riftri has journaled the add, and
     // rollback then mistook that stale registration for its own (#461).
-    let registered_worktrees = git.list_worktrees(&repository_root)?;
     if let Some(registered) = registered_worktrees
         .iter()
         .find(|worktree| paths_match(&worktree.path, &destination))
@@ -4904,6 +4948,7 @@ fn add_worktree_inner_with_metadata(
         .and_then(|()| {
             perform_add(
                 &git,
+                &origin,
                 metadata_lock
                     .take()
                     .expect("the metadata lock is handed over once"),
@@ -5006,6 +5051,7 @@ fn add_worktree_inner_with_metadata(
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn perform_add(
     git: &Git,
+    origin: &Git,
     metadata_lock: File,
     store: &JournalStore,
     journal: &mut JournalRecord,
@@ -5039,7 +5085,7 @@ fn perform_add(
         WorktreeMode::NewBranch(_) => start_point,
         WorktreeMode::ExistingBranch(_) | WorktreeMode::Detached => OsStr::new(commit.as_str()),
     };
-    git.add_worktree_no_checkout(repository, destination, revision, head)?;
+    origin.add_worktree_no_checkout(repository, destination, revision, head)?;
     advance(
         store,
         journal,
@@ -16280,6 +16326,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create managed worktree");
 
@@ -16389,6 +16436,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create managed worktree");
             fs::write(destination.join("tracked.txt"), "allocate private blocks\n")
@@ -16495,6 +16543,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create managed worktree");
         compact_worktree_inner(
@@ -16941,6 +16990,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .unwrap();
         let moved = fixture.path().join("moved");
@@ -17005,6 +17055,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect_err("the path belongs to the view being compacted");
 
@@ -17272,6 +17323,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .unwrap();
             compact_worktree_inner(
@@ -17350,6 +17402,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create managed worktree");
 
@@ -17421,6 +17474,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create managed worktree");
         git(&repository, &["config", "core.eol", "lf"]);
@@ -18832,6 +18886,7 @@ mod tests {
                 },
                 Some(phase),
                 false,
+                None,
             )
             .expect_err("simulate interrupted OverlayFS add");
             assert!(error.to_string().contains("injected failure"));
@@ -18925,6 +18980,7 @@ mod tests {
             },
             None,
             false,
+            None,
         )
         .expect("the helper exits from the post-mount test hook");
     }
@@ -18953,6 +19009,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create mounted view");
         assert_eq!(added.backend, BackendKind::OverlayFs);
@@ -19232,6 +19289,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
 
@@ -19324,6 +19382,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create OverlayFS worktree");
 
@@ -19379,6 +19438,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create view");
         remove_worktree_inner(
@@ -19625,6 +19685,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create managed worktree");
         }
@@ -19697,6 +19758,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create managed worktree");
 
@@ -19822,6 +19884,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
         };
@@ -19967,6 +20030,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
         };
@@ -20103,6 +20167,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
             let from = destination.to_str().unwrap().to_owned();
@@ -20328,6 +20393,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create managed worktree");
         let add_journal = JournalStore::open(&state)
@@ -20403,6 +20469,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create managed worktree");
 
@@ -20480,6 +20547,7 @@ mod tests {
             },
             Some(AddWorktreePhase::GitPointerRestored),
             true,
+            None,
         )
         .expect_err("failure should be injected");
 
@@ -20530,6 +20598,7 @@ mod tests {
             },
             Some(AddWorktreePhase::GitPointerRestored),
             false,
+            None,
         )
         .expect_err("simulate process termination");
         assert!(error.to_string().contains("injected failure"));
@@ -20593,6 +20662,7 @@ mod tests {
                         },
                         Some(phase),
                         false,
+                        None,
                     )
                     .expect_err("interrupt creation");
                     // Also cover the crash gap: Git wrote the index, but the
@@ -20719,6 +20789,7 @@ mod tests {
                 },
                 Some(phase),
                 false,
+                None,
             )
             .expect_err("simulate process termination");
             assert!(
@@ -20789,7 +20860,7 @@ mod tests {
                 sparse_directories: vec!["a".to_owned()],
             };
 
-            let error = add_worktree_inner(request.clone(), Some(phase), false)
+            let error = add_worktree_inner(request.clone(), Some(phase), false, None)
                 .expect_err("simulate process termination");
             assert!(
                 error.to_string().contains("injected failure"),
@@ -20809,7 +20880,7 @@ mod tests {
 
             // The same sparse request succeeds after the rollback and yields a
             // clean, correctly shaped cone view.
-            add_worktree_inner(request, None, true)
+            add_worktree_inner(request, None, true, None)
                 .unwrap_or_else(|error| panic!("retry after {phase:?}: {error}"));
             assert!(destination.join("a/file.txt").is_file(), "phase {phase:?}");
             assert!(destination.join("root.txt").is_file(), "phase {phase:?}");
@@ -20856,7 +20927,7 @@ mod tests {
                 state_dir: Some(state.clone()),
                 sparse_directories: vec!["a".to_owned()],
             };
-            let error = add_worktree_inner(request, Some(phase), false).unwrap_err();
+            let error = add_worktree_inner(request, Some(phase), false, None).unwrap_err();
             assert!(
                 error.to_string().contains("injected failure"),
                 "unexpected failure after {phase:?}: {error}"
@@ -20913,6 +20984,7 @@ mod tests {
             },
             Some(AddWorktreePhase::GitPointerRestored),
             false,
+            None,
         )
         .expect_err("simulate process termination");
         fs::write(destination.join("tracked.txt"), "user change\n").expect("change view");
@@ -20962,6 +21034,7 @@ mod tests {
                 },
                 Some(phase),
                 false,
+                None,
             )
             .expect_err("simulate process termination");
             let journal = JournalStore::open(&state)
@@ -21038,6 +21111,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect_err("the write fails the add's clean check");
         let super::WorktreeError::OperationAndRollback { rollback, .. } = &error else {
@@ -21128,6 +21202,7 @@ mod tests {
             },
             None,
             rollback_on_error,
+            None,
         )
         .expect_err("Git reports the new view dirty")
     }
@@ -21256,6 +21331,7 @@ mod tests {
             },
             Some(AddWorktreePhase::GitMetadataCreated),
             false,
+            None,
         )
         .expect_err("simulate process termination");
         fs::write(destination.join("mine.txt"), "user data\n").expect("write into the add");
@@ -21325,6 +21401,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .unwrap();
         let moved = fixture.path().join("zz-moved");
@@ -21372,6 +21449,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("add worktree")
         };
@@ -21457,6 +21535,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("add worktree");
             crate::test_hooks::journal_open_count() - before
@@ -21496,6 +21575,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("add worktree");
             remove_worktree_inner(
@@ -21529,6 +21609,7 @@ mod tests {
                     },
                     Some(AddWorktreePhase::IntentRecorded),
                     false,
+                    None,
                 )
                 .expect_err("record a racing reference");
             },
@@ -21666,6 +21747,7 @@ mod tests {
                 },
                 Some(AddWorktreePhase::IndexSynchronized),
                 false,
+                None,
             )
             .expect_err("simulate process termination");
             fs::write(destination.join("new.txt"), "new\n").unwrap();
@@ -21721,6 +21803,7 @@ mod tests {
             },
             Some(AddWorktreePhase::GitMetadataCreated),
             false,
+            None,
         )
         .expect_err("simulate process termination");
         git(
@@ -21779,6 +21862,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect_err("the add did not finish");
 
@@ -21855,6 +21939,7 @@ mod tests {
             },
             Some(AddWorktreePhase::IntentRecorded),
             true,
+            None,
         )
         .expect_err("injected failure before Git runs");
         assert!(
@@ -21883,6 +21968,7 @@ mod tests {
             },
             Some(AddWorktreePhase::ViewCreated),
             true,
+            None,
         )
         .expect_err("injected failure after the view was created");
         assert!(
@@ -21935,6 +22021,7 @@ mod tests {
             },
             Some(AddWorktreePhase::IntentRecorded),
             false,
+            None,
         )
         .expect_err("simulated kill before the journal advanced");
 
@@ -22027,6 +22114,7 @@ mod tests {
             },
             Some(AddWorktreePhase::GitMetadataCreated),
             false,
+            None,
         )
         .expect_err("simulated kill after Git finished registering");
         git(
@@ -22101,6 +22189,7 @@ mod tests {
             },
             Some(AddWorktreePhase::BaseReady),
             false,
+            None,
         )
         .expect_err("simulated kill once the base exists");
         JournalStore::open(state)
@@ -22187,6 +22276,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("an active worktree on the same tree");
         let base = interrupted_add(
@@ -22246,6 +22336,7 @@ mod tests {
             },
             Some(AddWorktreePhase::ViewCreated),
             true,
+            None,
         )
         .expect_err("injected failure after the view was created");
 
@@ -22301,6 +22392,7 @@ mod tests {
                 },
                 Some(AddWorktreePhase::GitMetadataCreated),
                 false,
+                None,
             )
             .expect_err("interrupted add");
             let journal = JournalStore::open(&state)
@@ -22371,6 +22463,7 @@ mod tests {
                 },
                 Some(phase),
                 false,
+                None,
             )
             .expect_err("simulate process termination");
             match change {
@@ -22448,6 +22541,7 @@ mod tests {
             },
             Some(AddWorktreePhase::IndexSynchronized),
             false,
+            None,
         )
         .expect_err("simulate process termination");
         fs::write(destination.join("tracked.txt"), "committed change\n").expect("change view");
@@ -22500,6 +22594,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
 
@@ -22583,6 +22678,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         let request = RemoveWorktreeRequest {
@@ -22720,6 +22816,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         let _hook = crate::test_hooks::install(
@@ -22788,6 +22885,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         // The forced removal authorizes deleting exactly this content.
@@ -22872,6 +22970,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
             let request = || RemoveWorktreeRequest {
@@ -22954,6 +23053,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         fs::write(destination.join("tracked.txt"), "changed\n").unwrap();
@@ -23022,6 +23122,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
             fs::create_dir(destination.join("run")).unwrap();
@@ -23120,6 +23221,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
             let lock_target = destination.to_str().unwrap().to_owned();
@@ -23309,6 +23411,7 @@ mod tests {
                     },
                     None,
                     true,
+                    None,
                 )
             };
             add("first").expect("create worktree");
@@ -23404,7 +23507,7 @@ mod tests {
                 let handles = (0..6)
                     .map(|_| {
                         let request = detached_add_request(&repository, &destination, &state);
-                        scope.spawn(move || add_worktree_inner(request, None, true))
+                        scope.spawn(move || add_worktree_inner(request, None, true, None))
                     })
                     .collect::<Vec<_>>();
                 handles
@@ -23450,6 +23553,7 @@ mod tests {
             detached_add_request(&repository, &destination, &state),
             Some(AddWorktreePhase::IntentRecorded),
             false,
+            None,
         )
         .expect_err("simulate a crash right after intent");
 
@@ -23457,6 +23561,7 @@ mod tests {
             detached_add_request(&repository, &destination, &state),
             None,
             true,
+            None,
         )
         .expect_err("the interrupted add still claims the destination");
         let message = error.to_string();
@@ -23473,6 +23578,7 @@ mod tests {
             detached_add_request(&repository, &destination, &state),
             None,
             true,
+            None,
         )
         .expect("add after repair");
     }
@@ -23487,6 +23593,7 @@ mod tests {
             detached_add_request(&repository, &destination, &state),
             None,
             true,
+            None,
         )
         .unwrap();
         let moved = fixture.path().join("moved");
@@ -23506,6 +23613,7 @@ mod tests {
             detached_add_request(&repository, &destination, &state),
             None,
             true,
+            None,
         )
         .expect_err("the moved worktree's journal still claims the path");
 
@@ -23542,6 +23650,7 @@ mod tests {
             detached_add_request(&repository, &destination, &state),
             None,
             true,
+            None,
         )
         .unwrap();
         let sibling = fixture.path().join("sibling");
@@ -23549,6 +23658,7 @@ mod tests {
             detached_add_request(&repository, &sibling, &state),
             None,
             true,
+            None,
         )
         .unwrap();
         assert_eq!(first.base_path, second.base_path);
@@ -23601,6 +23711,7 @@ mod tests {
             detached_add_request(&repository, &destination, &state),
             Some(AddWorktreePhase::BaseReady),
             false,
+            None,
         )
         .expect_err("interrupt the add once its base is ready");
 
@@ -23641,6 +23752,128 @@ mod tests {
         assert_eq!(report.collected, [base_path]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn inspected_add_uses_the_planned_repository_when_a_symlink_is_retargeted() {
+        use std::os::unix::fs::symlink;
+
+        let (_fixture, repository, state) = stable_root_fixture();
+        let root = repository.parent().unwrap();
+        git(root, &["clone", "--quiet", "repository", "other"]);
+        let other = root.join("other");
+        let current = root.join("current");
+        let destination = root.join("view");
+        symlink(&repository, &current).unwrap();
+        let request = detached_add_request(&current, &destination, &state);
+        let client = Git::default();
+        let planned = client.inspect_worktree(&current).unwrap();
+
+        // Both repositories contain the old HEAD, so registering the wrong
+        // commit in the planned repository would succeed.
+        git(
+            &repository,
+            &["commit", "--quiet", "--allow-empty", "-m", "advance HEAD"],
+        );
+        fs::remove_file(&current).unwrap();
+        symlink(&other, &current).unwrap();
+        super::add_worktree_inspected(request, super::WorktreeMetadata::new(), planned).unwrap();
+
+        assert_eq!(
+            client
+                .resolve_revision(&destination, OsStr::new("HEAD"))
+                .unwrap(),
+            client
+                .resolve_revision(&repository, OsStr::new("HEAD"))
+                .unwrap(),
+        );
+        assert!(registered(&repository, &destination));
+        assert!(!registered(&other, &destination));
+    }
+
+    #[test]
+    fn add_resolves_head_in_the_originating_worktree_when_core_worktree_names_a_sibling() {
+        let (_fixture, repository, state) = stable_root_fixture();
+        git(
+            &repository,
+            &["worktree", "add", "--detach", "../sibling", "HEAD"],
+        );
+        git(
+            &repository,
+            &["commit", "--quiet", "--allow-empty", "-m", "main only"],
+        );
+        let sibling = repository.with_file_name("sibling");
+        git(&repository, &["config", "riftri.enabled", "true"]);
+        git(&repository, &["config", "core.worktree", "../../sibling"]);
+        let git = Git::default();
+        let main_head = git
+            .resolve_revision(&repository, OsStr::new("HEAD"))
+            .unwrap();
+        let sibling_head = git.resolve_revision(&sibling, OsStr::new("HEAD")).unwrap();
+        assert_ne!(main_head.commit, sibling_head.commit);
+
+        for (origin, expected) in [(&repository, &main_head), (&sibling, &sibling_head)] {
+            let destination = origin.with_extension("view");
+            let outcome = crate::proxy_git_command(
+                origin,
+                &[
+                    "-C".into(),
+                    origin.into(),
+                    "worktree".into(),
+                    "add".into(),
+                    "--detach".into(),
+                    (&destination).into(),
+                    "HEAD".into(),
+                ],
+            )
+            .unwrap();
+            assert!(matches!(
+                outcome,
+                crate::GitProxyOutcome::OptimizedAdd { .. }
+            ));
+            assert_eq!(
+                git.resolve_revision(&destination, OsStr::new("HEAD"))
+                    .unwrap(),
+                *expected
+            );
+            assert!(git.worktree_is_clean(&destination).unwrap());
+        }
+
+        // Only the main worktree has a previous reflog entry. Git must also
+        // resolve that name there when it registers a new branch.
+        let destination = repository.with_file_name("from-reflog");
+        let mut request = detached_add_request(&repository, &destination, &state);
+        request.revision = OsString::from("HEAD@{1}");
+        request.mode = WorktreeMode::NewBranch(OsString::from("from-reflog"));
+        super::add_worktree(request).unwrap();
+        assert_eq!(
+            git.resolve_revision(&destination, OsStr::new("HEAD"))
+                .unwrap(),
+            sibling_head
+        );
+        assert!(git.worktree_is_clean(&destination).unwrap());
+    }
+
+    #[test]
+    fn add_refuses_a_configured_worktree_root_in_another_repository() {
+        let (_fixture, repository, state) = stable_root_fixture();
+        let root = repository.parent().unwrap();
+        git(root, &["clone", "--quiet", "repository", "other"]);
+        let other = root.join("other");
+        let destination = root.join("view");
+        git(&repository, &["config", "core.worktree", "../../other"]);
+        let planned = Git::default().inspect_worktree(&repository).unwrap();
+        let request = detached_add_request(&repository, &destination, &state);
+        let error = super::add_worktree_inspected(request, super::WorktreeMetadata::new(), planned)
+            .expect_err("an unrelated repository cannot register the worktree");
+        assert!(
+            matches!(error, super::WorktreeError::InvalidRequest(ref message)
+            if message.contains("opens a different repository"))
+        );
+        assert!(!registered(&other, &destination));
+        assert!(!destination.exists());
+        assert!(!state.exists());
+    }
+
     /// Git warns that an orphaned HEAD points to an invalid reference; the
     /// repository still has commits on other branches, so "no commits yet"
     /// about the whole repository sent people looking for a missing history.
@@ -23658,29 +23891,26 @@ mod tests {
         fs::write(repository.join("tracked.txt"), "tracked\n").expect("write file");
         git(&repository, &["add", "."]);
         git(&repository, &["commit", "--quiet", "-m", "initial"]);
+        let planned = Git::default().inspect_worktree(&repository).unwrap();
         git(&repository, &["checkout", "--quiet", "--orphan", "fresh"]);
 
-        let error = add_worktree_inner(
-            AddWorktreeRequest {
-                repository: repository.clone(),
-                destination: fixture.path().join("worktree"),
-                revision: OsString::from("HEAD"),
-                mode: WorktreeMode::Detached,
-                state_dir: Some(fixture.path().join("state")),
-                sparse_directories: Vec::new(),
-            },
-            None,
-            true,
-        )
-        .expect_err("an unborn HEAD names no commit");
-
-        let message = error.to_string();
-        assert!(message.contains("fresh"), "{message}");
-        assert!(message.contains("no commits yet"), "{message}");
-        assert!(
-            !message.contains("the repository has no commits"),
-            "{message}"
+        let request = detached_add_request(
+            &repository,
+            &fixture.path().join("worktree"),
+            &fixture.path().join("state"),
         );
+        for inspected in [None, Some(planned)] {
+            let error = add_worktree_inner(request.clone(), None, true, inspected)
+                .expect_err("an unborn HEAD names no commit");
+            assert!(matches!(error, super::WorktreeError::UnbornHead(_)));
+            let message = error.to_string();
+            assert!(message.contains("fresh"), "{message}");
+            assert!(message.contains("no commits yet"), "{message}");
+            assert!(
+                !message.contains("the repository has no commits"),
+                "{message}"
+            );
+        }
     }
 
     fn stable_root_fixture() -> (crate::test_support::WritableTempDir, PathBuf, PathBuf) {
@@ -23716,6 +23946,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
     }
@@ -24096,6 +24327,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
     }
 
@@ -24257,6 +24489,7 @@ mod tests {
             },
             Some(AddWorktreePhase::IntentRecorded),
             false,
+            None,
         )
         .expect_err("interrupt the add as a kill would");
         let operation = fs::read_dir(state.join("operations"))
@@ -24364,6 +24597,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("check out the branch, as Git does");
 
@@ -24403,6 +24637,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect_err("a tree is not a commit");
 
@@ -24943,8 +25178,14 @@ mod tests {
         };
 
         let labels = crate::WorktreeMetadata::parse_entries(["agent=codex"]).unwrap();
-        super::add_worktree_inner_with_metadata(request("first", "first"), labels, None, true)
-            .expect("add");
+        super::add_worktree_inner_with_metadata(
+            request("first", "first"),
+            labels,
+            None,
+            true,
+            None,
+        )
+        .expect("add");
         move_worktree_inner(
             MoveWorktreeRequest {
                 repository: repository.clone(),
@@ -24965,9 +25206,10 @@ mod tests {
             request("stopped", "stopped"),
             Some(AddWorktreePhase::ViewCreated),
             true,
+            None,
         )
         .expect_err("stop and roll back the add");
-        let live = add_worktree_inner(request("live", "live"), None, true).expect("live add");
+        let live = add_worktree_inner(request("live", "live"), None, true, None).expect("live add");
 
         let summary = |report: &super::WorktreeHistoryReport| {
             report
@@ -25397,6 +25639,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         fs::write(destination.join("tracked.txt"), "discard requested\n")
@@ -25569,6 +25812,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
             fs::create_dir(destination.join("scratch")).expect("create scratch directory");
@@ -25657,7 +25901,7 @@ mod tests {
             state_dir: Some(state.clone()),
             sparse_directories: Vec::new(),
         };
-        let first = add_worktree_inner(request("first"), None, true).expect("first view");
+        let first = add_worktree_inner(request("first"), None, true, None).expect("first view");
         let marker_path = first.base_path.with_extension("complete");
         assert!(
             fs::read(&marker_path)
@@ -25687,7 +25931,8 @@ mod tests {
                 .expect("set setuid bit");
         }
 
-        let second = add_worktree_inner(request("second"), None, true).expect("migrating view");
+        let second =
+            add_worktree_inner(request("second"), None, true, None).expect("migrating view");
         assert!(!second.reused_base, "a v1 marker must trigger one rebuild");
         let upgraded = fs::read(&marker_path).expect("upgraded marker");
         assert!(upgraded.starts_with(crate::base_integrity::MARKER_V2_PREFIX));
@@ -25707,7 +25952,7 @@ mod tests {
             }
         }
 
-        let third = add_worktree_inner(request("third"), None, true).expect("cached view");
+        let third = add_worktree_inner(request("third"), None, true, None).expect("cached view");
         assert!(third.reused_base, "the upgraded marker must be reusable");
         assert_eq!(fs::read(&marker_path).expect("stable marker"), upgraded);
         for destination in [&first.destination, &second.destination, &third.destination] {
@@ -25743,6 +25988,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         fs::write(destination.join("untracked.txt"), "explicitly discarded\n")
@@ -25839,6 +26085,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
 
@@ -25938,6 +26185,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         assert_eq!(
@@ -26001,6 +26249,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
         };
@@ -26071,6 +26320,7 @@ mod tests {
                 },
                 Some(AddWorktreePhase::CleanVerified),
                 false,
+                None,
             )
             .expect_err("simulate a kill after the clean check");
             assert!(error.to_string().contains("injected failure"), "{error}");
@@ -26135,6 +26385,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
             let error = remove_worktree_inner(
@@ -26219,6 +26470,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         remove_worktree_inner(
@@ -26286,6 +26538,7 @@ mod tests {
                     },
                     Some(phase),
                     false,
+                    None,
                 )
                 .expect_err("interrupt creation");
                 if phase == AddWorktreePhase::GitPointerRestored {
@@ -26375,6 +26628,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
             remove_worktree_inner(
@@ -26451,6 +26705,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         remove_worktree_inner(
@@ -26481,6 +26736,7 @@ mod tests {
             },
             Some(AddWorktreePhase::IntentRecorded),
             false,
+            None,
         )
         .expect_err("record a racing reference before prepare_base");
     }
@@ -26742,6 +26998,7 @@ mod tests {
             },
             Some(AddWorktreePhase::BaseReady),
             false,
+            None,
         )
         .expect_err("leave an incomplete add after base creation");
 
@@ -26790,6 +27047,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create worktree");
         remove_worktree_inner(
@@ -26890,6 +27148,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create worktree");
             fs::write(source.join("private.txt"), "preserve\n").expect("write private file");
@@ -26971,6 +27230,7 @@ mod tests {
                 },
                 None,
                 true,
+                None,
             )
             .expect("create managed worktree");
             let stale_text = stale.to_string_lossy().into_owned();
@@ -27057,6 +27317,7 @@ mod tests {
             },
             None,
             true,
+            None,
         )
         .expect("create managed worktree");
         // Plain `git` cannot create directories from a Windows verbatim
