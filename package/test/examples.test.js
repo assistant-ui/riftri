@@ -64,6 +64,12 @@ test("the custom harness guide points at the runnable examples", () => {
   assert.match(read("docs/custom-harness.md"), /\.\.\/examples\/|examples\//);
 });
 
+test("fallback-detection leaves repository activation to the user", () => {
+  const runner = read("examples/fallback-detection/run.mjs");
+  assert.doesNotMatch(runner, /\[\s*["']enable["']\s*\]/);
+  assert.doesNotMatch(runner, /\brepository_enabled\b/);
+});
+
 for (const [count, reusedBase, summary] of [
   [3, true, "bases materialized: 0, reused: 3"],
   [0, true, "bases materialized: 0, reused: 0"],

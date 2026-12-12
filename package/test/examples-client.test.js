@@ -5,6 +5,7 @@
 // the package client and carried the same four bugs #349-#352 fixed there.
 
 const assert = require("node:assert/strict");
+const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -145,6 +146,73 @@ test("isOptimizable answers false only for a refusal", { skip: onWindows }, asyn
     () => isOptimizable(directory, "t", { bin: missing }),
     (error) => (assert.equal(error.code, "ENOENT"), true),
   );
+});
+
+test("fallback-detection and isOptimizable follow destination readiness", async (t) => {
+  const { isOptimizable } = await client();
+  const directory = scratch(t);
+  const repository = path.join(directory, "repo");
+  const destination = path.join(directory, "task-detected");
+  const bin = path.join(directory, onWindows ? "riftri.exe" : "riftri");
+  // With Node as the executable, each Riftri subcommand runs its own fixture script.
+  if (onWindows) fs.copyFileSync(process.execPath, bin);
+  else fs.symlinkSync(process.execPath, bin);
+  const env = {
+    ...process.env,
+    PATH: directory + path.delimiter + process.env.PATH,
+    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_NOSYSTEM: "1",
+    RIFTRI_BYPASS: "1",
+  };
+  const git = (...args) => execFileSync("git", args, { env, encoding: "utf8" }).trim();
+  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+  git("init", "-q", "-b", "main", repository);
+  git("-C", repository, ...identity, "commit", "--allow-empty", "-qm", "fixture");
+
+  const doctor = (status, blockers) => {
+    const report = {
+      cow_backend_active: true,
+      repository_enabled: false,
+      destination_readiness: { status, blockers },
+    };
+    fs.writeFileSync(
+      path.join(repository, "doctor"),
+      `console.log(JSON.stringify(${JSON.stringify(report)}));`,
+    );
+  };
+  const runExample = () => {
+    const runner = path.join(root, "examples/fallback-detection/run.mjs");
+    const result = spawnSync(process.execPath, [runner, repository], { env, encoding: "utf8" });
+    assert.ifError(result.error);
+    return result;
+  };
+
+  const activation = { kind: "repository-activation", explanation: "interception is disabled" };
+  doctor("needs-activation", [activation]);
+  assert.equal(await isOptimizable(repository, destination, { bin }), true);
+  const receipt = {
+    schemaVersion: 1,
+    outcome: "failed",
+    category: "policy",
+    cleanup: "not-needed",
+    code: "unsupported",
+  };
+  fs.writeFileSync(
+    path.join(repository, "worktree"),
+    `console.error(JSON.stringify(${JSON.stringify(receipt)})); process.exitCode = 3;`,
+  );
+  const refused = runExample();
+  assert.equal(refused.status, 0, refused.stderr);
+  assert.match(refused.stdout, /riftri refused \(unsupported\), falling back to git/);
+  assert.equal(git("-C", destination, "branch", "--show-current"), "agent/detected");
+  assert.equal(
+    git("-C", destination, "rev-parse", "HEAD"),
+    git("-C", repository, "rev-parse", "HEAD"),
+  );
+
+  doctor("blocked", [activation, { kind: "destination", explanation: "destination is occupied" }]);
+  assert.equal(await isOptimizable(repository, destination, { bin }), false);
+  assert.match(runExample().stdout, /backend: git \(destination is occupied\)/);
 });
 
 test("the example client matches the package client's error contract", async () => {
