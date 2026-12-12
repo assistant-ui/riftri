@@ -62,7 +62,7 @@ try {
   } else if (error.isBusy) {
     // A live process holds the lock; waiting and retrying is correct.
   } else if (error.isStorageFull) {
-    // Free space, then run recovery.nextCommand.
+    // Free space. Run error.receipt.nextCommand if present.
   } else if (error.needsRepair) {
     await riftri.repair();
   }

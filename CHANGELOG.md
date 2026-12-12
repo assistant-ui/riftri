@@ -97,6 +97,9 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 - The CLI reference documents `riftri worktree inspect`, including batch
   ownership errors and OverlayFS readiness after repair. It also clarifies
   state-directory selection and lists `history` among the JSON reports.
+- The harness guide explains where to run `riftri enable` and `riftri disable`
+  for a bare repository. Both Node guides point to `error.receipt.nextCommand`
+  for the follow-up command after freeing disk space.
 
 ## [0.7.1] - 2026-11-25
 
