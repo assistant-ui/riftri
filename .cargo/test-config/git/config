@@ -6,3 +6,7 @@
 # already defaults to true.
 [core]
 	symlinks = true
+
+# Detached maintenance can prune a new worktree's admin directory mid-add.
+[maintenance]
+	auto = false
