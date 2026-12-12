@@ -1251,11 +1251,13 @@ fn posix_quote_path(path: &Path) -> Result<String, ActivationError> {
             path.display()
         )));
     }
-    Ok(super::quote_shell_argument(value))
+    Ok(format!("'{}'", value.replace('\'', "'\"'\"'")))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(windows, test))]
 fn powershell_quote_path(path: &Path) -> Result<String, ActivationError> {
+    use std::fmt::Write;
+
     let value = path.to_str().ok_or_else(|| {
         shell_error(format!(
             "shell path is not valid Unicode: {}",
@@ -1268,7 +1270,24 @@ fn powershell_quote_path(path: &Path) -> Result<String, ActivationError> {
             path.display()
         )));
     }
-    Ok(super::quote_shell_argument(value))
+    // PowerShell may decode native stdout using a legacy code page. Keep the
+    // script ASCII and reconstruct Unicode (including curly quotes) as data.
+    let mut quoted = String::from("'");
+    for ch in value.chars() {
+        match ch {
+            '\'' => quoted.push_str("''"),
+            ch if ch.is_ascii() => quoted.push(ch),
+            ch => {
+                quoted.push('\'');
+                for unit in ch.encode_utf16(&mut [0; 2]) {
+                    write!(quoted, " + [char]0x{unit:04X}").expect("write to string");
+                }
+                quoted.push_str(" + '");
+            }
+        }
+    }
+    quoted.push('\'');
+    Ok(quoted)
 }
 
 fn activation_with_git(git: &Git, path: &Path) -> Result<RepositoryActivation, ActivationError> {
@@ -2819,6 +2838,36 @@ mod tests {
         prepare_posix_shell_deactivation_inner, record_real_git_marker, resolve_stripped_real_git,
     };
     use crate::WorktreeMode;
+
+    #[test]
+    fn powershell_quotes_ascii_paths() {
+        for (path, quoted) in [
+            (r"C:\Program Files\Git", r"'C:\Program Files\Git'"),
+            (r"C:\O'Brien", r"'C:\O''Brien'"),
+        ] {
+            assert_eq!(
+                super::powershell_quote_path(Path::new(path)).unwrap(),
+                quoted
+            );
+        }
+    }
+
+    #[test]
+    fn powershell_encodes_unicode_paths_as_ascii() {
+        for (character, units) in [
+            ('\u{2018}', "[char]0x2018"),
+            ('\u{2019}', "[char]0x2019"),
+            ('\u{201a}', "[char]0x201A"),
+            ('\u{201b}', "[char]0x201B"),
+            ('\u{1f331}', "[char]0xD83C + [char]0xDF31"),
+        ] {
+            let path = format!(r"C:\O{character}Brien");
+            assert_eq!(
+                super::powershell_quote_path(Path::new(&path)).unwrap(),
+                format!(r"'C:\O' + {units} + 'Brien'")
+            );
+        }
+    }
 
     #[test]
     fn repository_enable_is_local_and_reversible() {

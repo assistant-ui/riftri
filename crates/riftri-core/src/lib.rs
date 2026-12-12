@@ -880,15 +880,6 @@ fn destination_readiness(
     }
 }
 
-fn quote_shell_argument(value: &str) -> String {
-    let escaped = if cfg!(windows) {
-        value.replace('\'', "''")
-    } else {
-        value.replace('\'', "'\"'\"'")
-    };
-    format!("'{escaped}'")
-}
-
 fn compatibility_remedy(kind: RepositoryCompatibilityBlockerKind) -> &'static str {
     match kind {
         RepositoryCompatibilityBlockerKind::InTreeAttributes => {

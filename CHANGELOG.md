@@ -55,6 +55,9 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- `riftri shell hook powershell` and `riftri shell deactivate powershell`
+  handle paths such as `C:\Users\O’Brien` even when PowerShell reads their
+  output using a legacy code page.
 - `core.sparseCheckout` and `core.sparseCheckoutCone` are now read with Git's
   boolean rules, so `yes`, `on`, `1`, and a bare key are on and `no`, `off`,
   `0`, and an empty value are off. Before, only the literal `true` turned

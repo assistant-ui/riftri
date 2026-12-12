@@ -1635,64 +1635,80 @@ fn shell_hook_leaves_disabled_repository_adds_with_real_git() {
 #[cfg(target_os = "windows")]
 #[test]
 fn powershell_hook_is_session_scoped_idempotent_and_reversible() {
+    use std::os::windows::process::CommandExt;
+
+    // Changing the output code page affects every process sharing the console.
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+
     let fixture = RepositoryFixture::new();
-    let cache = Path::new("cache with ' quote");
+    let cache = Path::new("cache with '‘’‚‛ and 🌱");
     assert!(riftri(&fixture.repository, &["enable"]).status.success());
     let script = r#"
+$ErrorActionPreference = 'Stop'
+$encoding = [Text.Encoding]::GetEncoding([int]$env:RIFTRI_TEST_CODE_PAGE)
+[Console]::OutputEncoding = $encoding
 $hook = (& $env:RIFTRI_TEST_BIN shell hook powershell) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Invoke-Expression $hook
 Invoke-Expression $hook
 $shimDirectory = Join-Path $env:RIFTRI_CACHE_DIR 'shims\v1'
 $shimDirectory = (Resolve-Path $shimDirectory).Path
+if (-not $shimDirectory.Equals(($env:PATH -split ';')[0])) { exit 46 }
 $shim = Join-Path $shimDirectory 'git.exe'
 $matches = @($env:PATH -split ';' | Where-Object { $_ -eq $shimDirectory }).Count
 if ($matches -ne 1) { exit 41 }
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Write-Output "shim=$((Get-Command git -CommandType Application).Source)"
 & powershell.exe -NoLogo -NoProfile -NonInteractive -Command 'git --version; exit $LASTEXITCODE'
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Set-Location $env:RIFTRI_TEST_REPOSITORY
 & $env:RIFTRI_TEST_BIN shell status $env:RIFTRI_TEST_REPOSITORY
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+[Console]::OutputEncoding = $encoding
 $deactivate = (& $env:RIFTRI_TEST_BIN shell deactivate powershell) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Invoke-Expression $deactivate
+if (($env:PATH -split ';') -contains $shimDirectory) { exit 47 }
 if (Test-Path Env:RIFTRI_SHIM_ACTIVE) { exit 42 }
 if (Test-Path Env:RIFTRI_REAL_GIT) { exit 43 }
 if (Test-Path Env:RIFTRI_SHELL_SHIM_DIR) { exit 45 }
 if ((Get-Command git -CommandType Application).Source -eq $shim) { exit 44 }
 Write-Output 'deactivated=true'
 "#;
-    let output = fresh_shell_command("powershell.exe")
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            script,
-        ])
-        .current_dir(fixture.directory.path())
-        .env("RIFTRI_TEST_BIN", env!("CARGO_BIN_EXE_riftri"))
-        .env("RIFTRI_TEST_REPOSITORY", &fixture.repository)
-        .env("RIFTRI_CACHE_DIR", cache)
-        .output()
-        .expect("activate, inspect, and deactivate PowerShell hook");
+    for code_page in ["65001", "437"] {
+        let output = fresh_shell_command("powershell.exe")
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ])
+            .current_dir(fixture.directory.path())
+            .env("RIFTRI_TEST_BIN", env!("CARGO_BIN_EXE_riftri"))
+            .env("RIFTRI_TEST_REPOSITORY", &fixture.repository)
+            .env("RIFTRI_CACHE_DIR", cache)
+            .env("RIFTRI_TEST_CODE_PAGE", code_page)
+            .output()
+            .expect("activate, inspect, and deactivate PowerShell hook");
 
-    assert!(
-        output.status.success(),
-        "PowerShell lifecycle failed with {:?}: {}\n{}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8 PowerShell output");
-    assert!(stdout.contains("shim="));
-    assert!(stdout.contains("shims\\v1\\git.exe"));
-    assert!(stdout.contains("git version "));
-    assert!(stdout.contains("Shell interception: active"));
-    assert!(stdout.contains("Repository optimization: enabled"));
-    assert!(stdout.contains("Effective optimized interception: active"));
-    assert!(stdout.contains("deactivated=true"));
+        assert!(
+            output.status.success(),
+            "PowerShell lifecycle with code page {code_page} failed with {:?}: {}\n{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8 PowerShell output");
+        assert!(stdout.contains("shim="));
+        assert!(stdout.contains("shims\\v1\\git.exe"));
+        assert!(stdout.contains("git version "));
+        assert!(stdout.contains("Shell interception: active"));
+        assert!(stdout.contains("Repository optimization: enabled"));
+        assert!(stdout.contains("Effective optimized interception: active"));
+        assert!(stdout.contains("deactivated=true"));
+    }
 }
 
 #[test]
