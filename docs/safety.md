@@ -85,9 +85,9 @@ the filesystem-specific integration suites and lifecycle measurements:
 - **Linux reflink**: loop-mounted Btrfs and reflink-enabled XFS (`mkfs.xfs -m
   reflink=1`) images, with `RIFTRI_REQUIRE_REFLINK=1` so a skipped reflink
   path fails the job instead of passing quietly. On Btrfs, CI also builds
-  the minimum supported Git from source, runs the Git library and worktree
-  tests against it, and adds and removes a worktree through the installed
-  npm package.
+  the minimum supported Git from source. With that Git, CI runs the Git
+  library, worktree, shim planning, and activation CLI tests, then adds and
+  removes a worktree through the installed npm package.
 - **Linux OverlayFS**: a loop-mounted ext4 volume, exercised both inside an
   unprivileged user/mount namespace and — separately — from an ordinary shell
   through the actually installed set-user-ID helper, including the installed
