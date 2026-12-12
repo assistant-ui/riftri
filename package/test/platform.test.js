@@ -77,6 +77,98 @@ test("glibc floor comparison is numeric and includes the boundary", () => {
   }
 });
 
+test("the libc probe excludes network work and restores the setting", () => {
+  for (const original of [false, true]) {
+    const seen = [];
+    const report = {
+      excludeNetwork: original,
+      getReport() {
+        seen.push(this.excludeNetwork);
+        return { header: { glibcVersionRuntime: "2.39" } };
+      },
+    };
+    assert.equal(detectLinuxLibc(report), "gnu");
+    assert.equal(report.excludeNetwork, original);
+
+    report.getReport = function () {
+      seen.push(this.excludeNetwork);
+      throw new Error("report failed");
+    };
+    assert.throws(() => detectLinuxLibc(report), /report failed/);
+    assert.equal(report.excludeNetwork, original);
+    assert.deepEqual(seen, [true, true]);
+  }
+});
+
+test("the libc probe adds no setting where Node has none", () => {
+  // Node 18.18, the engines floor, predates report.excludeNetwork.
+  const report = { getReport: () => ({ header: {} }) };
+  assert.equal(detectLinuxLibc(report), "musl");
+  assert.equal(Object.hasOwn(report, "excludeNetwork"), false);
+});
+
+test("the libc probe runs only on Linux", () => {
+  const report = {
+    excludeNetwork: false,
+    getReport() {
+      throw new Error("non-Linux platforms must not read a diagnostic report");
+    },
+  };
+  for (const [platform, packageName] of [
+    ["darwin", "riftri-darwin-arm64"],
+    ["win32", "riftri-win32-x64"],
+  ]) {
+    const architecture = platform === "darwin" ? "arm64" : "x64";
+    assert.equal(platformKey(platform, architecture, report), `${platform}-${architecture}`);
+    assert.equal(packageNameForPlatform(platform, architecture, report), packageName);
+  }
+  assert.equal(report.excludeNetwork, false);
+});
+
+test("injected reports are read on every probe", () => {
+  let calls = 0;
+  const report = {
+    getReport: () => {
+      calls += 1;
+      return { header: { glibcVersionRuntime: calls === 1 ? "2.39" : "2.31" } };
+    },
+  };
+  assert.equal(detectLinuxLibc(report), "gnu");
+  assert.throws(() => detectLinuxLibc(report), /requires glibc 2\.34/);
+  assert.equal(calls, 2);
+});
+
+test("the process report is read once and failures are retried", () => {
+  const script = `
+    const assert = require("node:assert/strict");
+    const { detectLinuxLibc, resolveBinary } = require(${JSON.stringify(require.resolve("../lib/platform.js"))});
+    const original = process.report.excludeNetwork;
+    const seen = [];
+    let version = "2.31";
+    process.report.getReport = () => {
+      seen.push(process.report.excludeNetwork);
+      if (seen.length === 1) throw new Error("transient");
+      return { header: { glibcVersionRuntime: version } };
+    };
+    assert.throws(() => detectLinuxLibc(), /transient/);
+    const errors = [];
+    for (let i = 0; i < 2; i += 1) {
+      try { detectLinuxLibc(); } catch (error) { errors.push(error); }
+    }
+    version = "2.39";
+    assert.equal(errors.length, 2);
+    assert.notEqual(errors[0], errors[1]);
+    assert.match(errors[1].message, /requires glibc 2\\.34 or newer \\(detected 2\\.31\\)/);
+    assert.equal(resolveBinary({ environment: { RIFTRI_BINARY: process.execPath }, platform: "linux" }),
+      process.execPath);
+    assert.equal(seen.length, 2);
+    assert.equal(process.report.excludeNetwork, original);
+    if (typeof original === "boolean") assert.deepEqual(seen, [true, true]);
+  `;
+  const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 10000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test("an explicit binary bypasses libc detection", () => {
   assert.equal(resolveBinary({
     environment: { RIFTRI_BINARY: process.execPath }, platform: "linux",

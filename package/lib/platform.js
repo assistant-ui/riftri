@@ -17,13 +17,38 @@ const PLATFORM_PACKAGES = Object.freeze({
   "win32-x64": "riftri-win32-x64",
 });
 
+// The process's own glibc runtime version (or its absence) never changes, so
+// the real report is read once per module. Injected reports are not cached.
+let processGlibcRuntime = null;
+
+function glibcVersionRuntime(report) {
+  const cacheable = report === process.report;
+  if (cacheable && processGlibcRuntime) return processGlibcRuntime.version;
+
+  // Only libuv's endpoint hosts and header.networkInterfaces depend on this
+  // setting. With it, getReport() skips the synchronous reverse DNS lookup
+  // of each socket on this thread on Node 20.18.3, 22.12.0 and later;
+  // earlier releases that have the setting ignore it in getReport(). Node 18
+  // has no such setting, so it is left untouched there.
+  const excludeNetwork = report.excludeNetwork;
+  const toggle = typeof excludeNetwork === "boolean";
+  let version;
+  try {
+    if (toggle) report.excludeNetwork = true;
+    version = report.getReport()?.header?.glibcVersionRuntime;
+  } finally {
+    if (toggle) report.excludeNetwork = excludeNetwork;
+  }
+  if (cacheable) processGlibcRuntime = { version };
+  return version;
+}
+
 function detectLinuxLibc(report = process.report) {
   if (!report || typeof report.getReport !== "function") {
     return "unknown";
   }
 
-  const header = report.getReport()?.header;
-  const version = header?.glibcVersionRuntime;
+  const version = glibcVersionRuntime(report);
   if (!version) return "musl";
   const parts = typeof version === "string" && /^(\d+)\.(\d+)(?:\.\d+)?$/.exec(version);
   const [major, minor] = parts ? parts.slice(1, 3).map(Number) : [];
