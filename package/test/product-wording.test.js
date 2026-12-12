@@ -6,6 +6,22 @@ const { test } = require("node:test");
 const root = path.resolve(__dirname, "../..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
+test("the harness guide directs bare-repository activation to a linked worktree", () => {
+  const bullet = read("docs/custom-harness.md").split("\n- ")
+    .find((entry) => entry.startsWith("`bare-repository`"));
+  assert.ok(bullet, "missing bare-repository entry");
+  for (const command of ["riftri enable", "riftri disable"]) {
+    assert.ok(bullet.includes(command), command);
+  }
+  assert.match(bullet, /linked\s+worktree/i);
+});
+
+test("both Node guides read the recovery command from the error receipt", () => {
+  for (const file of ["docs/node-api.md", "website/content/guides/node-api.md"]) {
+    assert.match(read(file), /\berror\.receipt\.nextCommand\b/, file);
+  }
+});
+
 test("current product copy describes capabilities without blanket maturity labels", () => {
   // Historical changelog entries keep the wording used by those releases.
   for (const file of [
