@@ -2379,11 +2379,6 @@ impl HistoryStore {
         Self { directory, path }
     }
 
-    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Append `records` and flush them to stable storage before returning, so
     /// a caller may delete the journals they summarize. A record appended
     /// twice, because a retirement was interrupted after this call, is
@@ -2460,8 +2455,7 @@ impl HistoryStore {
     /// mid-append, is reported rather than failing the whole read.
     pub fn load(&self) -> Result<HistoryLoad, JournalError> {
         let contents = match fs::symlink_metadata(&self.path) {
-            Ok(metadata) if metadata.file_type().is_file() => fs::read(&self.path)
-                .map_err(|source| io("read Riftri history", &self.path, source))?,
+            Ok(metadata) if metadata.file_type().is_file() => self.read_locked()?,
             Ok(_) => {
                 return Ok(HistoryLoad {
                     records: Vec::new(),
@@ -2503,6 +2497,29 @@ impl HistoryStore {
             issues,
         })
     }
+
+    /// The whole file, read under a shared lock so it waits for an append in
+    /// progress: on Windows the appender's exclusive lock denies other
+    /// handles any read, and elsewhere an unlocked read could see half a batch.
+    fn read_locked(&self) -> Result<Vec<u8>, JournalError> {
+        use std::io::Read;
+
+        use fs2::FileExt;
+
+        let mut file = File::open(&self.path)
+            .map_err(|source| io("open Riftri history", &self.path, source))?;
+        FileExt::lock_shared(&file)
+            .map_err(|source| io("lock Riftri history", &self.path, source))?;
+        #[cfg(test)]
+        crate::test_hooks::fire(
+            crate::test_hooks::FilesystemRacePoint::HistoryReadLocked,
+            &self.path,
+        );
+        let mut contents = Vec::new();
+        file.read_to_end(&mut contents)
+            .map_err(|source| io("read Riftri history", &self.path, source))?;
+        Ok(contents)
+    }
 }
 
 /// When the operation that wrote `operation_id` started, in milliseconds
@@ -2538,22 +2555,174 @@ pub(crate) mod hegel_tests;
 #[path = "journal_state_hegel_tests.rs"]
 mod state_hegel_tests;
 
+#[cfg(all(
+    test,
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
+mod history_tests {
+    use std::cell::Cell;
+    use std::ffi::OsStr;
+    use std::fs::File;
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    use fs2::FileExt;
+    use tempfile::tempdir;
+
+    #[cfg(unix)]
+    use super::JournalError;
+    use super::{HistoryOutcome, HistoryRecord, HistoryStore, JournalPaths, JournalRecord};
+    use crate::test_hooks::{self, FilesystemRacePoint};
+
+    fn retired_add(
+        operation_id: &str,
+        destination: &str,
+        outcome: HistoryOutcome,
+        removal_operation_id: Option<&str>,
+    ) -> HistoryRecord {
+        let mut record = JournalRecord::new(
+            operation_id.to_owned(),
+            JournalPaths {
+                repository: Path::new("/repository"),
+                destination: Path::new(destination),
+                scratch: Path::new("/scratch"),
+                base_staging: Path::new("/base-staging"),
+                base_path: Path::new("/base"),
+                temporary_index: Path::new("/index"),
+                branch: Some(OsStr::new("feature")),
+                branch_created: true,
+                sparse_directories: &[],
+            },
+            "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            riftri_storage::BackendKind::Reflink,
+        );
+        record.metadata =
+            std::collections::BTreeMap::from([("agent".to_owned(), "codex".to_owned())]);
+        let decoded = record.decode(PathBuf::from("/journal.json")).unwrap();
+        HistoryRecord::for_retired_add(&decoded, outcome, removal_operation_id)
+    }
+
+    #[test]
+    fn history_keeps_one_record_per_operation_and_reports_unreadable_lines() {
+        let directory = tempdir().expect("history fixture");
+        let store = HistoryStore::open(directory.path());
+        assert!(
+            store
+                .load()
+                .expect("load missing history")
+                .records
+                .is_empty()
+        );
+
+        let first = retired_add("first", "/first", HistoryOutcome::Removed, Some("remove-1"));
+        let second = retired_add("second", "/second", HistoryOutcome::RolledBack, None);
+        store.append(&[first.clone(), second]).expect("append");
+        // An interrupted retirement appends the same record again.
+        store.append(&[first]).expect("append again");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&store.path)
+            .unwrap()
+            .write_all(b"{\"format_version\":1,\"operation_id\"")
+            .expect("tear the last line");
+        let torn = store.load().expect("load history before the next append");
+        assert_eq!(torn.records.len(), 2, "{torn:?}");
+        assert_eq!(torn.issues.len(), 1, "{torn:?}");
+        assert!(torn.issues[0].reason.starts_with("line 4:"), "{torn:?}");
+
+        let third = retired_add("third", "/third", HistoryOutcome::Removed, None);
+        store
+            .append(std::slice::from_ref(&third))
+            .expect("append after torn line");
+
+        let load = store.load().expect("load history");
+        assert_eq!(load.records.len(), 3, "{load:?}");
+        assert_eq!(load.records[0].operation_id, "first");
+        assert_eq!(load.records[0].destination, Path::new("/first"));
+        assert_eq!(
+            load.records[0].branch.as_deref(),
+            Some(OsStr::new("feature"))
+        );
+        assert_eq!(load.records[0].metadata["agent"], "codex");
+        assert_eq!(load.records[0].outcome, HistoryOutcome::Removed);
+        assert_eq!(
+            load.records[0].removal_operation_id.as_deref(),
+            Some("remove-1")
+        );
+        assert_eq!(load.records[1].outcome, HistoryOutcome::RolledBack);
+        assert_eq!(load.records[2].destination, Path::new("/third"));
+        assert_eq!(load.issues.len(), 1, "{load:?}");
+        assert!(load.issues[0].reason.starts_with("line 4:"), "{load:?}");
+
+        // A symlink in place of the history file is never followed.
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&store.path).unwrap();
+            std::os::unix::fs::symlink("/etc/hostname", &store.path).unwrap();
+            assert!(store.append(&[]).is_ok(), "an empty append touches nothing");
+            assert!(matches!(
+                store.append(&[third]),
+                Err(JournalError::InvalidRecord { .. })
+            ));
+            assert_eq!(store.load().unwrap().issues.len(), 1);
+        }
+    }
+
+    /// `load` reads under a shared lock, so it waits for an append's
+    /// exclusive lock rather than failing on Windows or reading half a batch
+    /// elsewhere, and it lets go before returning.
+    #[test]
+    fn history_load_reads_under_a_shared_lock_and_releases_it() {
+        let directory = tempdir().expect("history fixture");
+        let store = HistoryStore::open(directory.path());
+        store
+            .append(&[retired_add(
+                "first",
+                "/first",
+                HistoryOutcome::Removed,
+                None,
+            )])
+            .expect("append");
+
+        let checked = Rc::new(Cell::new(false));
+        let hook_checked = Rc::clone(&checked);
+        let _hook = test_hooks::install(FilesystemRacePoint::HistoryReadLocked, move |path| {
+            let reader = File::open(path).expect("open a second reader");
+            FileExt::try_lock_shared(&reader).expect("another reader shares the lock");
+            let writer = File::open(path).expect("open a would-be appender");
+            let contended =
+                FileExt::try_lock_exclusive(&writer).expect_err("an appender waits for the read");
+            assert_eq!(
+                contended.raw_os_error(),
+                fs2::lock_contended_error().raw_os_error(),
+                "{contended}"
+            );
+            hook_checked.set(true);
+        });
+        let load = store.load().expect("load history");
+        assert!(checked.get(), "load did not read under a lock");
+        assert_eq!(load.records.len(), 1, "{load:?}");
+        assert!(load.issues.is_empty(), "{load:?}");
+
+        let appender = File::open(&store.path).expect("open history");
+        FileExt::try_lock_exclusive(&appender).expect("load released its lock");
+    }
+}
+
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
-    use std::ffi::OsStr;
-    use std::io::Write;
     use std::os::unix::fs::symlink;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use tempfile::tempdir;
 
     use super::{
         CollectionJournalPaths, CollectionJournalRecord, CollectionJournalStore,
-        CompactJournalPaths, CompactJournalRecord, CompactJournalStore, HistoryOutcome,
-        HistoryRecord, HistoryStore, JournalError, JournalPaths, JournalRecord, JournalStore,
-        MoveJournalPaths, MoveJournalRecord, MoveJournalStore, PruneJournalRecord,
-        PruneJournalStore, RemovalJournalPaths, RemovalJournalRecord, RemovalJournalStore,
-        operation_started_unix_ms,
+        CompactJournalPaths, CompactJournalRecord, CompactJournalStore, JournalError, JournalPaths,
+        JournalRecord, JournalStore, MoveJournalPaths, MoveJournalRecord, MoveJournalStore,
+        PruneJournalRecord, PruneJournalStore, RemovalJournalPaths, RemovalJournalRecord,
+        RemovalJournalStore, operation_started_unix_ms,
     };
     #[cfg(target_os = "linux")]
     use crate::AddWorktreePhase;
@@ -2772,100 +2941,6 @@ mod tests {
         ] {
             assert_eq!(operation_started_unix_ms(unrelated), None, "{unrelated}");
         }
-    }
-
-    #[test]
-    fn history_keeps_one_record_per_operation_and_reports_unreadable_lines() {
-        let directory = tempdir().expect("history fixture");
-        let state = directory.path();
-        let store = HistoryStore::open(state);
-        assert!(
-            store
-                .load()
-                .expect("load missing history")
-                .records
-                .is_empty()
-        );
-
-        let add = |operation_id: &str, destination: &str| {
-            let mut record = JournalRecord::new(
-                operation_id.to_owned(),
-                JournalPaths {
-                    repository: Path::new("/repository"),
-                    destination: Path::new(destination),
-                    scratch: Path::new("/scratch"),
-                    base_staging: Path::new("/base-staging"),
-                    base_path: Path::new("/base"),
-                    temporary_index: Path::new("/index"),
-                    branch: Some(OsStr::new("feature")),
-                    branch_created: true,
-                    sparse_directories: &[],
-                },
-                "0123456789abcdef0123456789abcdef01234567".to_owned(),
-                riftri_storage::BackendKind::Reflink,
-            );
-            record.metadata =
-                std::collections::BTreeMap::from([("agent".to_owned(), "codex".to_owned())]);
-            record.decode(PathBuf::from("/journal.json")).unwrap()
-        };
-        let first = HistoryRecord::for_retired_add(
-            &add("first", "/first"),
-            HistoryOutcome::Removed,
-            Some("remove-1"),
-        );
-        let second = HistoryRecord::for_retired_add(
-            &add("second", "/second"),
-            HistoryOutcome::RolledBack,
-            None,
-        );
-        store.append(&[first.clone(), second]).expect("append");
-        // An interrupted retirement appends the same record again.
-        store.append(&[first]).expect("append again");
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(store.path())
-            .unwrap()
-            .write_all(b"{\"format_version\":1,\"operation_id\"")
-            .expect("tear the last line");
-        let torn = store.load().expect("load history before the next append");
-        assert_eq!(torn.records.len(), 2, "{torn:?}");
-        assert_eq!(torn.issues.len(), 1, "{torn:?}");
-        assert!(torn.issues[0].reason.starts_with("line 4:"), "{torn:?}");
-
-        let third =
-            HistoryRecord::for_retired_add(&add("third", "/third"), HistoryOutcome::Removed, None);
-        store
-            .append(std::slice::from_ref(&third))
-            .expect("append after torn line");
-
-        let load = store.load().expect("load history");
-        assert_eq!(load.records.len(), 3, "{load:?}");
-        assert_eq!(load.records[0].operation_id, "first");
-        assert_eq!(load.records[0].destination, Path::new("/first"));
-        assert_eq!(
-            load.records[0].branch.as_deref(),
-            Some(OsStr::new("feature"))
-        );
-        assert_eq!(load.records[0].metadata["agent"], "codex");
-        assert_eq!(load.records[0].outcome, HistoryOutcome::Removed);
-        assert_eq!(
-            load.records[0].removal_operation_id.as_deref(),
-            Some("remove-1")
-        );
-        assert_eq!(load.records[1].outcome, HistoryOutcome::RolledBack);
-        assert_eq!(load.records[2].destination, Path::new("/third"));
-        assert_eq!(load.issues.len(), 1, "{load:?}");
-        assert!(load.issues[0].reason.starts_with("line 4:"), "{load:?}");
-
-        // A symlink in place of the history file is never followed.
-        std::fs::remove_file(store.path()).unwrap();
-        symlink("/etc/hostname", store.path()).unwrap();
-        assert!(store.append(&[]).is_ok(), "an empty append touches nothing");
-        assert!(matches!(
-            store.append(&[third]),
-            Err(JournalError::InvalidRecord { .. })
-        ));
-        assert_eq!(store.load().unwrap().issues.len(), 1);
     }
 
     /// Labels are additive: an unlabeled add journal keeps exactly the shape

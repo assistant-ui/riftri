@@ -22,6 +22,7 @@ pub(crate) enum FilesystemRacePoint {
     AddCleanCheck,
     ReconciliationInventoryLoaded,
     LfsReadReady,
+    HistoryReadLocked,
     #[cfg(target_os = "macos")]
     LfsClonePrepared,
 }
