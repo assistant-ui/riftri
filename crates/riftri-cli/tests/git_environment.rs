@@ -14,6 +14,20 @@ const OVERRIDES: [&str; 8] = [
     "GIT_CONFIG_PARAMETERS",
 ];
 
+#[test]
+fn cargo_disables_git_auto_maintenance_for_fixtures() {
+    // Inherit Cargo's global config just as a plain fixture commit does.
+    let output = Command::new("git")
+        .args(["config", "--global", "--bool", "--get", "maintenance.auto"])
+        .output()
+        .expect("run git config");
+    assert!(
+        output.status.success(),
+        "git config maintenance.auto: {output:?}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "false");
+}
+
 fn isolated(command: &str, repository: &Path) -> Command {
     let mut command = Command::new(command);
     command
