@@ -184,6 +184,32 @@ export async function isOptimizable(repository, destination, options = {}) {
 }
 
 /**
+ * Run `riftri repair` and resolve with its report.
+ *
+ * Repair prints its report and then exits non-zero when an operation needs a
+ * human, so the `errors` list arrives on a rejection, not a resolved report.
+ * That rejection is rethrown with each entry in its message and the report
+ * still attached as `error.report`. Any other failure is rethrown unchanged.
+ */
+export async function recover(repository, options = {}) {
+  try {
+    return await riftri(["repair"], { cwd: repository, ...options });
+  } catch (error) {
+    const errors = error instanceof RiftriError ? error.report?.errors : null;
+    if (!Array.isArray(errors) || !errors.length) throw error;
+    const detailed = new RiftriError(
+      error.exitCode,
+      error.receipt,
+      [error.message, ...errors.map((entry) => `  - ${entry}`)].join("\n"),
+      error.signal,
+      error.report,
+    );
+    detailed.cause = error;
+    throw detailed;
+  }
+}
+
+/**
  * Run any command and resolve with its exit code. Used to call plain git.
  *
  * A signalled child resolves 128 + the signal number, the shell convention,

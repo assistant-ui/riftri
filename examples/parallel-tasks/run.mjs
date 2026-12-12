@@ -9,7 +9,7 @@
 // materialization and the rest are cheap.
 
 import path from "node:path";
-import { riftri } from "../lib/riftri.mjs";
+import { recover, riftri } from "../lib/riftri.mjs";
 
 const repository = path.resolve(process.argv[2] ?? ".");
 const count = Number(process.argv[3] ?? 5);
@@ -50,7 +50,7 @@ async function pool(items, limit, worker) {
 }
 
 async function main() {
-  await riftri(["repair"], { cwd: repository });
+  await recover(repository);
 
   const tasks = Array.from({ length: count }, (_, i) => `task-${i + 1}`);
   const parent = path.dirname(repository);

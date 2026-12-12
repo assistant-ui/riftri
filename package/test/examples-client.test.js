@@ -176,6 +176,31 @@ test("the example client matches the package client's error contract", async () 
   assert.equal(error.isPolicyRefusal, false);
 });
 
+test("recover surfaces each repair error a human must handle", { skip: onWindows }, async (t) => {
+  // Repair prints its report and then exits 1 when an operation needs a human,
+  // so a check of `errors` on a resolved report never ran.
+  const { recover } = await client();
+  const directory = scratch(t);
+  const report = { schema_version: 1, scanned: 2, errors: ["op-1: changed worktree kept"] };
+  const failing = stub(
+    directory,
+    `printf '%s' '${JSON.stringify(report)}'\necho '1 operation(s) need manual attention' >&2\nexit 1`,
+    "repair-fails",
+  );
+  await assert.rejects(recover(directory, { bin: failing }), (error) => {
+    assert.match(error.message, /op-1: changed worktree kept/);
+    assert.match(error.message, /need manual attention/);
+    assert.deepEqual(error.report.errors, report.errors);
+    assert.equal(error.exitCode, 1);
+    assert.equal(error.isPolicyRefusal, false);
+    return true;
+  });
+
+  const clean = { scanned: 0, errors: [] };
+  const passing = stub(directory, `printf '%s' '${JSON.stringify(clean)}'\nexit 0`, "repair-passes");
+  assert.deepEqual(await recover(directory, { bin: passing }), clean);
+});
+
 test("example fallback refuses to retry a worktree created before a failed hook", { skip: onWindows }, async (t) => {
   const { riftri } = await client();
   const directory = scratch(t);
