@@ -160,7 +160,7 @@ test("fallback-detection and isOptimizable follow destination readiness", async 
   const env = {
     ...process.env,
     PATH: directory + path.delimiter + process.env.PATH,
-    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_GLOBAL: path.join(root, ".cargo/test-config/git/config"),
     GIT_CONFIG_NOSYSTEM: "1",
     RIFTRI_BYPASS: "1",
   };
