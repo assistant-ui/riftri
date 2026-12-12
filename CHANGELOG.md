@@ -33,6 +33,15 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   add instead of twice. With 1,000 finished add/remove cycles in a state
   directory, an APFS add fell from a 0.344 s to a 0.304 s median over four
   interleaved pairs. Every add is still accepted or refused as before.
+- On Linux, the npm launcher and the Node SDK read the glibc version from a
+  diagnostic report with `process.report.excludeNetwork` set, then restore the
+  setting, and a process reads its own report only once. On Node 20.18.3,
+  22.12.0 and later, this skips the synchronous reverse DNS lookup for each
+  socket open on the probing thread. Calling the probe directly with 500 open
+  loopback connections on Node 23.11 (measured on macOS), the first probe fell
+  from a 2.97 s to a 0.013 s median over five runs, and later probes in the
+  same process now return the cached answer. The glibc 2.34 floor and its
+  error message are unchanged.
 
 ### Fixed
 
