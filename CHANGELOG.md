@@ -7,6 +7,16 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Changed
 
+- `riftri worktree list` (and `--all-states`) measures only the live views
+  and no longer walks immutable bases, whose sizes it never printed. Planning
+  a `git worktree prune` through the shim reads only journal counts and
+  diagnostics, and walks no tree at all. `riftri status` still measures
+  everything. Lists are byte-identical, with one exception: a retained base
+  that cannot be read still fails `status`, but no longer fails `worktree
+  list` or prune planning. With 5,000 tracked files, 10 retained bases and
+  one live view, the `worktree list --json` median fell from 109 ms to 51 ms
+  and from 85 ms to 50 ms in two runs of six interleaved pairs. An A/A
+  control on the same machine differed by 7%.
 - `riftri status` and `riftri worktree list` walk views and immutable bases
   in one pool of up to four workers, so a base walk overlaps the view walks
   instead of starting after them. Reports and the first reported error are
