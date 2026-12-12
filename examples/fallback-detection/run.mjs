@@ -30,12 +30,13 @@ async function chooseBackend() {
   if (!report.cow_backend_active) {
     return { use: "git", why: "no copy-on-write backend on this volume" };
   }
-  if (!report.repository_enabled) {
-    // Opting in is a one-time, per-repository decision. Do it explicitly
-    // rather than silently enabling someone's repository behind their back.
-    return { use: "riftri", enableFirst: true, why: "repository not yet enabled" };
+  const readiness = report.destination_readiness;
+  if (readiness?.status === "blocked") {
+    const blocker = readiness.blockers?.find(({ kind }) => kind !== "repository-activation");
+    return { use: "git", why: blocker?.explanation ?? "destination is blocked" };
   }
-  return { use: "riftri", why: `${report.destination_readiness?.backend} ready` };
+  // Repository enablement only gates interception of plain `git worktree add`.
+  return { use: "riftri", why: `${readiness?.backend ?? "copy-on-write backend"} ready` };
 }
 
 async function main() {
@@ -49,11 +50,6 @@ async function main() {
     });
     console.log(code === 0 ? "created with plain git" : `git failed: ${code}`);
     return;
-  }
-
-  if (choice.enableFirst) {
-    await riftri(["enable"], { cwd: repository, json: false });
-    console.log("enabled riftri for this repository");
   }
 
   try {

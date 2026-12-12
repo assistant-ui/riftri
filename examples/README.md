@@ -31,11 +31,10 @@ mid-operation, then add, work, remove per task, then `gc`. Run it twice with
 different task names and watch `reused_base` flip to `true` on the second
 worktree: that is the base sharing.
 
-**fallback-detection** — `doctor` answers whether this destination can be
-optimized without creating anything. If it cannot, or if Riftri is not
-installed at all, the runner uses plain `git worktree add` and keeps going.
-Both paths produce a real worktree. This is what makes Riftri safe to adopt as
-a default rather than a requirement.
+**fallback-detection** uses `riftri worktree add` when `doctor` reports
+`ready` or `needs-activation`. If the destination is `blocked`, the volume
+lacks a copy-on-write backend, or Riftri is unavailable, the runner tries
+plain `git worktree add`. The example never enables the repository.
 
 **parallel-tasks** runs five concurrent adds by default. If the immutable base
 is missing, one add materializes it and the other four reuse it. If the base is
