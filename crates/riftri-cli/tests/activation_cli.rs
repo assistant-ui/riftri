@@ -1828,6 +1828,99 @@ fn enabled_unsupported_add_fails_without_falling_back() {
     assert!(!fixture.repository.join(".git/riftri").exists());
 }
 
+/// The example command in every row of the refused-forms table in
+/// `docs/global-activation.md`, split on whitespace.
+fn documented_refused_adds() -> Vec<Vec<String>> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("docs/global-activation.md");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let table = text
+        .lines()
+        .skip_while(|line| !line.starts_with("| Refused form |"))
+        .skip(2)
+        .take_while(|line| line.starts_with('|'));
+    table
+        .map(|row| {
+            let example = row
+                .split('|')
+                .nth(2)
+                .unwrap_or_else(|| panic!("row has no example column: {row}"))
+                .trim();
+            let command = example
+                .strip_prefix('`')
+                .and_then(|example| example.strip_suffix('`'))
+                .unwrap_or_else(|| panic!("example is not one backticked command: {row}"));
+            command.split_whitespace().map(str::to_owned).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn documented_refused_worktree_add_forms_are_refused_by_the_shim() {
+    let commands = documented_refused_adds();
+    // Deleting a row must fail this test rather than shrink what it checks.
+    assert!(
+        commands.len() >= 18,
+        "expected at least 18 refused rows, found {}",
+        commands.len()
+    );
+
+    let fixture = RepositoryFixture::new();
+    fs::write(fixture.repository.join("tracked.txt"), "second\n").expect("edit tracked file");
+    for arguments in [
+        &["commit", "--quiet", "-am", "second"][..],
+        &["tag", "v1"][..],
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"][..],
+    ] {
+        assert!(git(&fixture.repository, arguments).status.success());
+    }
+    assert!(riftri(&fixture.repository, &["enable"]).status.success());
+    let destination = fixture.repository.join("view");
+
+    for command in &commands {
+        assert_eq!(
+            command.first().map(String::as_str),
+            Some("git"),
+            "example must be a git command: {command:?}"
+        );
+        assert!(
+            command.iter().any(|word| word == "view"),
+            "example must create `view`: {command:?}"
+        );
+        let output = fresh_shell_command(env!("CARGO_BIN_EXE_riftri"))
+            .arg("exec")
+            .arg("--")
+            .args(command)
+            .current_dir(&fixture.repository)
+            .output()
+            .expect("run documented refused add");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{command:?} should be refused with exit 1; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("unsupported enabled Git worktree command"),
+            "{command:?} refused for another reason: {stderr}"
+        );
+        assert!(!destination.exists(), "{command:?} created {destination:?}");
+    }
+
+    let worktrees = git(&fixture.repository, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        String::from_utf8_lossy(&worktrees.stdout)
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        1,
+        "a refused add registered a worktree"
+    );
+    assert!(!fixture.repository.join(".git/riftri").exists());
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn exec_routes_enabled_git_worktree_add_through_apfs() {

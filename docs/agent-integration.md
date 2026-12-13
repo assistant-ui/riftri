@@ -42,6 +42,10 @@ $ riftri exec --worktree ../task-1 -- codex
 Inside the tree, plain `git worktree add -b agent/task-1 ../task-1 main`
 creates an optimized view; every other Git command is delegated unchanged to
 the real Git executable. Git outside the launched process is untouched.
+An add without `-b`, `--detach`, or an existing local branch, such as a bare
+`git worktree add ../task-1`, fails with exit status 1 instead of being
+optimized; see
+[which forms are optimized](global-activation.md#which-git-worktree-add-forms-are-optimized).
 `--worktree` additionally binds the process to one exact registered worktree
 root.
 

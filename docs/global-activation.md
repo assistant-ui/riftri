@@ -31,6 +31,58 @@ executable. Non-worktree Git commands are delegated in enabled repositories too,
 as are worktree subcommands other than `add`, `remove`, `move`, and `prune`,
 without inspecting the repository first.
 
+## Which `git worktree add` forms are optimized
+
+In an enabled repository the shim optimizes a small set of `git worktree add`
+forms, runs a few others as plain Git, and refuses everything else. Riftri never
+quietly turns an optimized add into a full checkout.
+
+Optimized:
+
+- `git worktree add -b <new-branch> <path> [<commit-ish>]`
+- `git worktree add --detach <path> [<commit-ish>]`, or `-d`
+- `git worktree add <path> <existing-local-branch>`
+- any of these with `-q`/`--quiet`, `--no-quiet`, `--checkout`, or the explicit
+  defaults `--no-lock`, `--no-force`, `--no-orphan` and `--no-guess-remote`,
+  and short options bundled from `q`, `d` and `b`, such as `-qb task`
+
+Run by plain Git, unchanged:
+
+- `git worktree add -h` and `--help`.
+- An add that carries only global options that can't change a checkout:
+  `--no-optional-locks`, `--no-advice` and `--literal-pathspecs`.
+- An otherwise-optimized form whose start point is a `HEAD` with no commit, as
+  in a freshly initialized repository or on an orphan branch. A refused form,
+  such as a bare path, is still refused there.
+
+Refused before anything is created. The command exits with status 1 and prints
+`Error: unsupported enabled Git worktree command: …`, which names the fix. This
+is not the CLI's policy exit code 3.
+
+| Refused form | Example | Use instead |
+| --- | --- | --- |
+| A bare path, where Git would name a new branch after it | `git worktree add view` | `-b <new-branch>` or `--detach` |
+| A second argument that is a tag | `git worktree add view v1` | `--detach` or `-b <new-branch>` |
+| A second argument that is a raw commit | `git worktree add view HEAD~1` | `--detach` or `-b <new-branch>` |
+| A second argument that is a remote-tracking ref | `git worktree add view origin/feature` | `-b <new-branch>` or `--detach` |
+| A second argument of `HEAD` | `git worktree add view HEAD` | `--detach` or `-b <new-branch>` |
+| `-B` | `git worktree add -B task view` | `-b`, or `RIFTRI_BYPASS=1` |
+| `-f` or `--force` | `git worktree add -f -b task view` | `RIFTRI_BYPASS=1` |
+| `--lock` | `git worktree add --lock -b task view` | `git worktree lock` afterwards, or `RIFTRI_BYPASS=1` |
+| `--reason` | `git worktree add --reason wip -b task view` | `RIFTRI_BYPASS=1` |
+| `--orphan` | `git worktree add --orphan -b task view` | `RIFTRI_BYPASS=1` |
+| `--track` | `git worktree add --track -b task view origin/feature` | `RIFTRI_BYPASS=1` |
+| `--no-track` | `git worktree add --no-track -b task view origin/feature` | `RIFTRI_BYPASS=1` |
+| `--guess-remote` | `git worktree add --guess-remote view` | `-b <new-branch>`, or `RIFTRI_BYPASS=1` |
+| `--no-checkout` | `git worktree add --no-checkout -b task view` | `RIFTRI_BYPASS=1` |
+| `--sparse` or `--sparse-dir` | `git worktree add --sparse -b task view` | `riftri worktree add --sparse-dir`, or `RIFTRI_BYPASS=1` |
+| Any other option | `git worktree add --unknown -b task view` | `RIFTRI_BYPASS=1` |
+| A short option outside `q`, `d` and `b` | `git worktree add -qf -b task view` | `RIFTRI_BYPASS=1` |
+| A global option that could change the checkout | `git -c core.autocrlf=true worktree add -b task view` | `RIFTRI_BYPASS=1` |
+
+`RIFTRI_BYPASS=1 git worktree add …` runs the command as ordinary Git, which
+creates a full checkout that Riftri does not manage.
+
 ## Inspect and reverse it
 
 `riftri shell status [repository]` recognizes the temporary shim inherited from
