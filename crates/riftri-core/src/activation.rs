@@ -5109,7 +5109,12 @@ mod tests {
         .expect("parse removal")
         .expect("the managed view after --end-of-options");
         assert!(!force);
-        assert_eq!(removal.destination, view);
+        // A bare name is a worktree-list suffix selector, so the parsed path is
+        // Git's own spelling of the view, which on Windows is not verbatim.
+        assert_eq!(
+            fs::canonicalize(&removal.destination).expect("canonical removal"),
+            view
+        );
         let (_, force) = super::parse_enabled_remove(
             &repository,
             &inspected,
@@ -5128,7 +5133,10 @@ mod tests {
         )
         .expect("parse move")
         .expect("the managed view after --end-of-options");
-        assert_eq!(relocation.source, view);
+        assert_eq!(
+            fs::canonicalize(&relocation.source).expect("canonical move source"),
+            view
+        );
         assert_eq!(relocation.destination, parent.join("moved"));
 
         for operation in ["remove", "move"] {
