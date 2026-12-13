@@ -91,6 +91,10 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   The cleanliness check in `riftri doctor` also avoids firing `post-index-change`.
 - When Git exits unsuccessfully before answering a blob request, Riftri
   reports its exit status and diagnostic.
+- Two `riftri worktree add` runs racing for one branch now get the same
+  `branch-checked-out` or `branch-already-exists` policy refusal as a single
+  add (exit 3, `cleanup: not-needed`, nothing journaled), instead of an
+  operational `git-failed` with unknown cleanup (#425).
 
 ### Documentation
 
