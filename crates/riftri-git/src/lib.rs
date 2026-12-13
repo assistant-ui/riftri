@@ -1240,7 +1240,7 @@ impl Git {
             OsString::from("--get-regexp"),
             OsString::from(pattern),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             Ok(true)
         } else if output.status.code() == Some(1) {
@@ -1278,7 +1278,7 @@ impl Git {
             OsString::from("--get-regexp"),
             OsString::from(r"^includeif\..*\.path$"),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.code() == Some(1) && output.stdout.is_empty() {
             return Ok(true);
         }
@@ -1362,7 +1362,7 @@ impl Git {
             arguments.extend([OsString::from("--git-dir"), git_path_argument(git_dir)]);
         }
         arguments.extend(["config", "--null", "--get", key].map(OsString::from));
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             Ok(Some(
                 output
@@ -1437,7 +1437,7 @@ impl Git {
             OsString::from("--get-regexp"),
             OsString::from(pattern),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             parse_config_values(&output.stdout, &keys)
         } else if output.status.code() == Some(1) && output.stdout.is_empty() {
@@ -1466,7 +1466,7 @@ impl Git {
             OsString::from("--get-all"),
             OsString::from(key),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             parse_config_value_origins(&output.stdout)
         } else if output.status.code() == Some(1) && output.stdout.is_empty() {
@@ -1485,7 +1485,7 @@ impl Git {
             OsString::from("--get"),
             OsString::from(key),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             Ok(Some(
                 output
@@ -1512,7 +1512,7 @@ impl Git {
             OsString::from("--get-all"),
             OsString::from(key),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             output
                 .stdout
@@ -1539,7 +1539,7 @@ impl Git {
             OsString::from("--get"),
             OsString::from(key),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             match trim_line_endings(&output.stdout) {
                 b"true" => Ok(Some(true)),
@@ -1898,6 +1898,24 @@ impl Git {
             attributes.extend(parse_attribute_records(&output.stdout)?);
         }
         Ok(attributes)
+    }
+
+    /// Run one read-only `git config` query. Git warns about a configuration
+    /// file it cannot open, skips it and still answers from the rest with
+    /// exit status 0 or 1, so a sharing violation on Windows can silently
+    /// drop the repository's own values. Retry such an answer once, then
+    /// fail closed instead of returning the partial snapshot.
+    fn config_query(&self, path: &Path, arguments: &[OsString]) -> Result<Output, GitError> {
+        #[cfg(windows)]
+        let environment: &[(&OsStr, &OsStr)] = &[
+            (OsStr::new("LC_ALL"), OsStr::new("C")),
+            (OsStr::new("LANGUAGE"), OsStr::new("C")),
+        ];
+        #[cfg(not(windows))]
+        let environment: &[(&OsStr, &OsStr)] = &[];
+        retry_partial_config_read(arguments, || {
+            self.spawn_output(Route::Query, Some(path), arguments, environment)
+        })
     }
 
     fn run_check_attr(
@@ -3076,18 +3094,41 @@ fn retry_config_read<T>(mut query: impl FnMut() -> Result<T, GitError>) -> Resul
         disposition,
         ..
     }) = &first
+        && disposition == "exit code 128"
+        && config_open_denied(stderr.as_bytes())
     {
-        let denied = stderr.lines().any(|line| {
-            line.strip_prefix("warning: unable to access '")
-                .or_else(|| line.strip_prefix("fatal: unable to access '"))
-                .and_then(|line| line.strip_suffix("': Permission denied"))
-                .is_some_and(|path| Path::new(path).file_name() == Some(OsStr::new("config")))
-        });
-        if disposition == "exit code 128" && denied {
-            return query();
-        }
+        return query();
     }
     first
+}
+
+/// Replay a `git config` query once when Git reports that it could not open
+/// a configuration file, whatever its exit status, and refuse the answer if
+/// the second attempt is also partial.
+fn retry_partial_config_read(
+    arguments: &[OsString],
+    mut query: impl FnMut() -> Result<Output, GitError>,
+) -> Result<Output, GitError> {
+    let output = query()?;
+    if !config_open_denied(&output.stderr) {
+        return Ok(output);
+    }
+    let output = query()?;
+    if config_open_denied(&output.stderr) {
+        return Err(command_failed(arguments, &output));
+    }
+    Ok(output)
+}
+
+/// Whether Git's stderr reports a configuration file named `config` that it
+/// could not open, which it prints before skipping the file.
+fn config_open_denied(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).lines().any(|line| {
+        line.strip_prefix("warning: unable to access '")
+            .or_else(|| line.strip_prefix("fatal: unable to access '"))
+            .and_then(|line| line.strip_suffix("': Permission denied"))
+            .is_some_and(|path| Path::new(path).file_name() == Some(OsStr::new("config")))
+    })
 }
 
 /// Parse one path that Git printed on a line of its own. Exactly one trailing
@@ -7618,6 +7659,136 @@ mod tests {
                 matches!(error, super::GitError::CommandFailed { stderr, .. } if stderr == message)
             );
         }
+    }
+
+    /// Git warns about a configuration file it cannot open and still exits
+    /// 0 or 1 with the remaining values, so every config query replays such
+    /// an answer once and then refuses it, whatever the exit status.
+    #[test]
+    fn config_queries_replay_and_then_refuse_a_skipped_config_file() {
+        fn output(code: i32, stderr: &str) -> std::process::Output {
+            #[cfg(unix)]
+            let status = std::os::unix::process::ExitStatusExt::from_raw(code << 8);
+            #[cfg(windows)]
+            let status = std::os::windows::process::ExitStatusExt::from_raw(code as u32);
+            std::process::Output {
+                status,
+                stdout: b"partial".to_vec(),
+                stderr: stderr.as_bytes().to_vec(),
+            }
+        }
+        const WARNING: &str = "warning: unable to access 'C:/repo/.git/config': Permission denied";
+        const FATAL: &str = "warning: unable to access '.git/config': Permission denied\nfatal: unable to access '.git/config': Permission denied";
+        let arguments =
+            ["config", "--local", "--bool", "--get", "riftri.enabled"].map(OsString::from);
+
+        for (code, stderr) in [(0, WARNING), (1, WARNING), (128, FATAL)] {
+            let mut attempts = 0;
+            let error = super::retry_partial_config_read(&arguments, || {
+                attempts += 1;
+                Ok(output(code, stderr))
+            })
+            .expect_err("a partial answer must not be returned");
+            assert_eq!(attempts, 2, "exit {code}");
+            assert!(
+                matches!(&error, super::GitError::CommandFailed { stderr: message, .. } if message == stderr),
+                "exit {code}: {error}"
+            );
+
+            let mut attempts = 0;
+            let answer = super::retry_partial_config_read(&arguments, || {
+                attempts += 1;
+                Ok(if attempts == 1 {
+                    output(code, stderr)
+                } else {
+                    output(0, "")
+                })
+            })
+            .expect("the replay reads the whole configuration");
+            assert_eq!(
+                (attempts, answer.status.code()),
+                (2, Some(0)),
+                "exit {code}"
+            );
+        }
+
+        for (code, stderr) in [
+            (
+                1,
+                "warning: unable to access '.git/info/attributes': Permission denied",
+            ),
+            (
+                1,
+                "warning: unable to access '/home/me/.gitconfig': Permission denied",
+            ),
+            (0, "warning: core.useBuiltinFSMonitor=true is deprecated"),
+            (1, ""),
+        ] {
+            let mut attempts = 0;
+            let answer = super::retry_partial_config_read(&arguments, || {
+                attempts += 1;
+                Ok(output(code, stderr))
+            })
+            .expect("other output is returned as Git gave it");
+            assert_eq!(
+                (attempts, answer.status.code()),
+                (1, Some(code)),
+                "{stderr}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_config_reads_fail_closed_while_the_repository_config_is_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let fixture = RepositoryFixture::unborn();
+        git(fixture.path(), &["config", "riftri.enabled", "true"]);
+        git(fixture.path(), &["config", "core.autocrlf", "false"]);
+        git(
+            fixture.path(),
+            &["config", "riftri.statedir", "C:/riftri-state"],
+        );
+        let handle = Git::default();
+        let config = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(fixture.path().join(".git/config"))
+            .unwrap();
+        assert!(
+            handle
+                .local_config_bool(fixture.path(), "riftri.enabled")
+                .is_err()
+        );
+        assert!(
+            handle
+                .local_config_paths(fixture.path(), "riftri.statedir")
+                .is_err()
+        );
+        assert!(
+            handle
+                .config_values(fixture.path(), &["core.autocrlf"])
+                .is_err()
+        );
+        drop(config);
+
+        assert_eq!(
+            handle
+                .local_config_bool(fixture.path(), "riftri.enabled")
+                .unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            handle
+                .local_config_paths(fixture.path(), "riftri.statedir")
+                .unwrap(),
+            [PathBuf::from("C:/riftri-state")]
+        );
+        let values = handle
+            .config_values(fixture.path(), &["core.autocrlf"])
+            .unwrap();
+        assert_eq!(values.bool("core.autocrlf"), Some(Some(false)));
     }
 
     #[cfg(windows)]

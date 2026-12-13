@@ -3690,6 +3690,71 @@ fn lifecycle_worktree_commands_are_still_planned() {
     assert_eq!(calls, ["worktree list"]);
 }
 
+/// Git for Windows can lose an open of `.git/config` to another process
+/// replacing it. Git then warns, skips the file and still exits 1 for the
+/// missing key, so the opt-in used to read as unset and `git worktree remove
+/// --force` went straight to Git. A Git stand-in reproduces that answer for
+/// the opt-in on any Unix host.
+#[cfg(unix)]
+#[test]
+fn a_skipped_repository_config_keeps_lifecycle_commands_refused() {
+    let fixture = RepositoryFixture::new();
+    assert!(riftri(&fixture.repository, &["enable"]).status.success());
+    let view = fixture.directory.path().join("view");
+    let view_argument = view.to_str().expect("UTF-8 view path");
+    assert!(
+        git(
+            &fixture.repository,
+            &["worktree", "add", "--quiet", "--detach", view_argument]
+        )
+        .status
+        .success()
+    );
+    let stand_in = tempdir().expect("Git stand-in directory");
+    let log = stand_in.path().join("git-invocations");
+    let program = stand_in.path().join("git");
+    fs::write(
+        &program,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$RIFTRI_TEST_GIT_LOG\"\n\
+         case \" $* \" in *' --local '*riftri.enabled*)\n\
+         echo \"warning: unable to access '.git/config': Permission denied\" >&2\n\
+         exit 1;;\nesac\nexec \"$RIFTRI_TEST_REAL_GIT\" \"$@\"\n",
+    )
+    .expect("write Git stand-in");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+        .expect("make Git stand-in executable");
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let path = std::env::join_paths(
+        std::iter::once(stand_in.path().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .expect("stand-in PATH");
+
+    let output = fresh_shell_command(env!("CARGO_BIN_EXE_riftri"))
+        .args(["exec", "--", "git", "worktree", "remove", "--force"])
+        .arg(&view)
+        .current_dir(&fixture.repository)
+        .env("PATH", path)
+        .env("RIFTRI_TEST_REAL_GIT", real_git::real_git())
+        .env("RIFTRI_TEST_GIT_LOG", &log)
+        .output()
+        .expect("run Git through the shim");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("could not be inspected") && stderr.contains("RIFTRI_BYPASS=1"),
+        "{stderr}"
+    );
+    let calls = fs::read_to_string(&log).expect("read Git invocation log");
+    assert!(
+        !calls
+            .lines()
+            .any(|call| call.starts_with("worktree remove")),
+        "{calls}"
+    );
+    assert!(view.join("tracked.txt").is_file(), "the view was removed");
+}
+
 /// `git worktree prune` must keep working for ordinary callers once managed
 /// Riftri state exists: IDEs pass `--no-optional-locks` unconditionally, and
 /// `--dry-run` only reports. Options that could remove metadata outside the
