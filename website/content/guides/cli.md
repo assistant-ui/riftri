@@ -69,10 +69,10 @@ riftri worktree add ../app-auth -b feature/auth --json --json-errors
 | `2` | Usage error — bad flag or argument |
 | `3` | Policy refusal — Riftri declined; nothing changed |
 
-Code `3` is deterministic: the request was refused before anything was
-touched, so retrying the same command fails identically. Scripts can branch
-on the status alone without parsing JSON. See the
-[custom harness guide](custom-harness.md) for driving these from a runner.
+A policy receipt (under `--json-errors`) means nothing changed, but a failed
+`post-checkout` hook can exit with any of these codes after creating the
+worktree, so check for the receipt rather than relying on the status alone. See
+the [custom harness guide](custom-harness.md) for driving these from a runner.
 
 ## More options
 

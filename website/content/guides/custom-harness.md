@@ -40,9 +40,9 @@ worktrees. Prompts appear only on a terminal, so runners are never blocked.
 | `2` | Usage | Fix the call |
 | `3` | Policy refusal | Nothing changed. Fall back or stop |
 
-Code `3` means Riftri declined before touching anything, so retrying fails
-identically. `--json-errors` returns one receipt carrying `code`, `category`,
-`phase`, `cleanup`, `recovery`, and `nextCommand`.
+`--json-errors` returns one receipt carrying `code`, `category`, `phase`,
+`cleanup`, `recovery`, and `nextCommand`. A failed `post-checkout` hook exits
+with its own code, with no receipt, after creating the worktree: keep it.
 
 ## As your default workspace layer
 
@@ -59,9 +59,9 @@ Branch on `cow_backend_active`, `repository_enabled`, and
 
 - Ready → use `riftri worktree add`
 - `needs-activation` → also `riftri worktree add`; no `enable` needed
-- No supported backend, or exit `3` → fall back to `git worktree add`
+- No supported backend, or exit `3` with a policy receipt (`--json-errors`,
+  `cleanup: not-needed`) → fall back to `git worktree add`
 
-That fallback is well-defined because a policy refusal changed nothing.
 Riftri is an optimization you take when available, not a dependency.
 
 ## Beyond cheaper worktrees

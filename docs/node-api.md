@@ -189,7 +189,7 @@ rather than parsing their output.
 | `EXIT_SUCCESS` | `0` | Success |
 | `EXIT_OPERATIONAL` | `1` | Git, storage, journal, or I/O failure |
 | `EXIT_USAGE` | `2` | Malformed request; never retry unchanged |
-| `EXIT_POLICY` | `3` | Riftri declined; nothing changed |
+| `EXIT_POLICY` | `3` | Riftri declined; nothing changed. A failed post-checkout hook can also exit 3; see above |
 
 These are exported so a runner can branch on `error.exitCode` directly.
 
