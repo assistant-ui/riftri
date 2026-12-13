@@ -1748,26 +1748,38 @@ impl Git {
         self.in_tree_attributes_for_index_with_input(path, index, paths, input.as_deref())
     }
 
-    /// Query isolated in-tree attributes, then effective attributes, reusing
+    /// Query isolated in-tree attributes and effective attributes, reusing
     /// only the immutable encoded path input. Environments remain separate.
     /// Skip the isolated query only when the caller proved the tree has no
     /// `.gitattributes`; the effective query must still detect external rules.
+    ///
+    /// Both queries only read the temporary index, so they run at the same
+    /// time; an in-tree failure is still returned ahead of an effective one.
     pub fn attribute_pair_for_index(
         &self,
         path: &Path,
         index: &TreeAttributeIndex,
-        paths: &[impl AsRef<Path>],
+        paths: &[impl AsRef<Path> + Sync],
         include_in_tree: bool,
     ) -> Result<(Vec<GitAttribute>, Vec<GitAttribute>), GitError> {
         let input = attribute_stdin(paths);
-        let in_tree = if include_in_tree {
-            self.in_tree_attributes_for_index_with_input(path, index, paths, input.as_deref())?
-        } else {
-            Vec::new()
-        };
-        let effective =
-            self.effective_attributes_for_index_with_input(path, index, paths, input.as_deref())?;
-        Ok((in_tree, effective))
+        let input = input.as_deref();
+        if !include_in_tree {
+            let effective =
+                self.effective_attributes_for_index_with_input(path, index, paths, input)?;
+            return Ok((Vec::new(), effective));
+        }
+        let (in_tree, effective) = std::thread::scope(|scope| {
+            let in_tree = scope
+                .spawn(|| self.in_tree_attributes_for_index_with_input(path, index, paths, input));
+            let effective =
+                self.effective_attributes_for_index_with_input(path, index, paths, input);
+            let in_tree = in_tree
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (in_tree, effective)
+        });
+        Ok((in_tree?, effective?))
     }
 
     /// Query an attribute-free exact tree without constructing an index.
@@ -1780,7 +1792,7 @@ impl Git {
         &self,
         path: &Path,
         tree: &ObjectId,
-        paths: &[impl AsRef<Path>],
+        paths: &[impl AsRef<Path> + Sync],
         include_in_tree: bool,
         info: &GitInfo,
     ) -> Result<(Vec<GitAttribute>, Vec<GitAttribute>), GitError> {
@@ -7355,6 +7367,53 @@ mod tests {
                 .effective_attributes_for_tree_paths(fixture.path(), &tree, &paths)
                 .expect("read effective attributes through the wrapper")
         );
+    }
+
+    /// The paired queries run at the same time, and an in-tree failure is
+    /// still returned ahead of an effective one that failed first.
+    #[cfg(unix)]
+    #[test]
+    fn paired_attribute_queries_overlap_and_report_the_in_tree_failure_first() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = RepositoryFixture::committed();
+        fs::write(fixture.path().join(".gitattributes"), "*.txt text\n").unwrap();
+        git(fixture.path(), &["add", ".gitattributes"]);
+        git(fixture.path(), &["commit", "-m", "attributes"]);
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .expect("locate git");
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+        let scratch = tempfile::tempdir().expect("stand-in directory");
+        let started = scratch.path().join("effective-started");
+        let stand_in = scratch.path().join("git");
+        // The isolated query is the only `check-attr` with a `-c` prefix. It
+        // fails only once the effective query has started, which the
+        // sequential order never reached, and after that one already failed.
+        fs::write(
+            &stand_in,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  \"-c \"*check-attr*)\n    tries=0\n    while [ ! -e '{started}' ] && [ $tries -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done\n    [ -e '{started}' ] || {{ echo 'fatal: the effective query never started' >&2; exit 128; }}\n    sleep 0.2\n    echo 'fatal: injected in-tree failure' >&2\n    exit 128 ;;\n  check-attr*)\n    : > '{started}'\n    echo 'fatal: injected effective failure' >&2\n    exit 128 ;;\nesac\nexec '{real}' \"$@\"\n",
+                started = started.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+        let handle = Git::new(&stand_in);
+        let tree = handle
+            .resolve_revision(fixture.path(), OsStr::new("HEAD"))
+            .unwrap()
+            .tree;
+        let index = handle.tree_attribute_index(fixture.path(), &tree).unwrap();
+        let paths = [PathBuf::from("file.txt")];
+
+        let error = handle
+            .attribute_pair_for_index(fixture.path(), &index, &paths, true)
+            .expect_err("both attribute queries fail");
+
+        let message = error.to_string();
+        assert!(message.contains("injected in-tree failure"), "{message}");
     }
 
     #[test]

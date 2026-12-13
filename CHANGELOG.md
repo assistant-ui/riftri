@@ -7,6 +7,15 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Changed
 
+- `riftri worktree add` starts its four independent read-only Git queries
+  (`worktree list`, `config`, `--version` and `ls-tree -r`) at the same time,
+  and runs the two `check-attr` queries for a tree with `.gitattributes` at
+  the same time. It still spawns the same Git processes, and refusals and
+  errors still come in the same order, but a refused add now also runs the
+  other read-only queries. Over ten interleaved pairs of cached adds on a
+  local Mac, the median time from the first Git start to `git worktree add`
+  fell from 205 ms to 159 ms on a 1,024-file fixture and from 363 ms to
+  295 ms on assistant-ui. There was no A/A control and no hosted-runner run.
 - `riftri worktree list` (and `--all-states`) measures only the live views
   and no longer walks immutable bases, whose sizes it never printed. Planning
   a `git worktree prune` through the shim reads only journal counts and
