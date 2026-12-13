@@ -4678,7 +4678,17 @@ fn add_worktree_inner_with_metadata(
     // but only after Riftri has journaled the add, so the refusal arrived as
     // an operational `git-failed` with unknown cleanup — and re-running a task
     // with the same branch name is one of the commonest agent mistakes
-    // (#425). Checking here refuses before anything is written.
+    // (#425). Checking here refuses before anything is written. A malformed
+    // name fails the same way, and agents often derive branch names from task
+    // titles; the name cannot change under the lock, so it is checked once.
+    if let WorktreeMode::NewBranch(branch) = &request.mode
+        && !git.validate_new_branch_name(&repository_root, branch)?
+    {
+        return Err(WorktreeError::InvalidRequest(format!(
+            "'{}' is not a valid branch name",
+            branch.to_string_lossy()
+        )));
+    }
     refuse_existing_new_branch(&git, &repository_root, &request.mode)?;
     if let WorktreeMode::ExistingBranch(branch) = &request.mode {
         let target = git
