@@ -93,8 +93,13 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   which blocked any repository tracking `.m`, `.mm`, or `.swift` files.
 - Conditional Git includes can configure commands for the `pre-push` and
   `prepare-commit-msg` events without blocking an optimized add.
-- Optimized adds now refuse configured `post-checkout`, `post-index-change`,
-  and `reference-transaction` hooks to preserve Git's invocation behavior.
+- Optimized adds now refuse a `hook.<name>.event` setting that registers a
+  `post-checkout`, `post-index-change`, or `reference-transaction` hook, and a
+  `core.hooksPath` Riftri cannot read as a path, because Riftri cannot
+  reproduce how Git invokes them; use `RIFTRI_BYPASS=1 git worktree add`. An
+  executable `post-checkout` script in the hooks directory or
+  `core.hooksPath`, including husky's and Git LFS's, still runs after the add
+  as before.
   The cleanliness check in `riftri doctor` also avoids firing `post-index-change`.
 - When Git exits unsuccessfully before answering a blob request, Riftri
   reports its exit status and diagnostic.
