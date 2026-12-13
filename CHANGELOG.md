@@ -55,6 +55,11 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- With activation enabled, `git worktree remove` and `git worktree move` read
+  `--end-of-options` like `--`, as Git does, and treat a lone `-` as a path.
+  Before, `git worktree remove --end-of-options -scratch` on a managed view
+  named `-scratch` skipped both the journaled removal and the managed-path
+  guard, so real Git deleted the view outside the removal journal.
 - Repository configuration reads fail closed when Git skips a `config` file
   it cannot open. On Windows another process replacing `.git/config` makes
   Git warn, drop the file and still answer from the rest, so `riftri.enabled`
