@@ -73,8 +73,10 @@ export class RiftriError extends Error {
  *
  * `--json-errors` is accepted by every command and puts exactly one failure
  * receipt on stderr. `--json` is only accepted by commands that report or
- * change state — doctor, backends, status, repair, gc, and every worktree
- * subcommand — so pass `json: false` for the rest (enable, disable, exec).
+ * change state — doctor, backends, status, history, repair, gc, and every
+ * worktree subcommand. Pass `json: false` for every other command, including
+ * enable, disable, exec, shell status, and state unregister (whose receipt
+ * nextCommand a harness may run).
  */
 export function riftri(args, { cwd, bin = "riftri", json = true } = {}) {
   return new Promise((resolve, reject) => {

@@ -255,3 +255,29 @@ test("example fallback refuses to retry a worktree created before a failed hook"
     return true;
   });
 });
+
+// The client's doc comment decides which calls a harness makes with the default
+// `json: true`. Naming a command that rejects `--json` on the wrong side turns a
+// receipt's nextCommand, such as `riftri state unregister`, into a usage error.
+test("the example client's --json guidance matches the CLI", () => {
+  const source = fs.readFileSync(path.join(root, "examples/lib/riftri.mjs"), "utf8");
+  const comment = source.slice(0, source.indexOf("export function riftri(")).split("/**").pop();
+  const prose = comment.replace(/\s*\n\s*\*\s*/g, " ");
+  const binary = path.join(root, "target/debug", onWindows ? "riftri.exe" : "riftri");
+  const acceptsJson = (command) => {
+    const help = spawnSync(binary, [...command.split(" "), "--help"], { encoding: "utf8" });
+    assert.equal(help.status, 0, `riftri ${command} --help failed: ${help.stderr}`);
+    return /--json(?![-\w])/.test(help.stdout);
+  };
+  const accepted = ["doctor", "backends", "status", "history", "repair", "gc", "worktree list"];
+  const rejected = ["enable", "disable", "exec", "shell status", "state unregister"];
+  for (const command of accepted) {
+    const name = command.startsWith("worktree ") ? "every worktree subcommand" : command;
+    assert.ok(prose.includes(name), `the client comment must list ${command} as taking --json`);
+    assert.equal(acceptsJson(command), true, `riftri ${command} should accept --json`);
+  }
+  for (const command of rejected) {
+    assert.ok(prose.includes(command), `the client comment must tell callers to pass json: false for ${command}`);
+    assert.equal(acceptsJson(command), false, `riftri ${command} should reject --json`);
+  }
+});

@@ -20,9 +20,9 @@ which is the one that handles not having either.
 | [wrapped-agent](wrapped-agent/) | Optimizing an agent you do not control, without changing it |
 
 [`lib/riftri.mjs`](lib/riftri.mjs) is the shared client the examples use. It is
-about 80 lines and is the entire integration surface: spawn the CLI, parse one
-JSON report from stdout, parse one failure receipt from stderr, branch on the
-exit code. Copy it next to your runner and adapt it.
+the entire integration surface: spawn the CLI, parse one JSON report from
+stdout, parse one failure receipt from stderr, branch on the exit code. Copy it
+next to your runner and adapt it.
 
 ## What each one shows
 
