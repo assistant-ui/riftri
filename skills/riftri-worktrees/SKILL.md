@@ -49,8 +49,16 @@ git -C ../app-auth status --porcelain=v1
 ```
 
 Use the returned destination for all task commands. For an existing branch,
-omit `-b`: `riftri worktree add ../app-auth feature/auth --json`. Keep Git's
-branch-safety refusals; do not force-reset an existing branch. If creation fails,
+omit `-b`: `riftri --json-errors worktree add ../app-auth feature/auth --json`.
+Keep Git's branch-safety refusals; do not force-reset an existing branch.
+
+If `worktree add --json` exits non-zero but stdout still holds the add report,
+the worktree was created and the repository's `post-checkout` hook failed: the
+report shows `post_checkout.started` false or a `post_checkout.exit_code` other
+than 0, and any stderr text is the hook's own output, not a receipt. Use or
+report that worktree, tell the user the hook failed, and do not create another.
+
+Otherwise, if creation fails,
 read the structured failure receipt and inspect `riftri status --json`. Follow
 its recovery guidance only when authorized; do not repeatedly retry policy
 refusals or manually delete journals, immutable bases, or unexpected paths.
