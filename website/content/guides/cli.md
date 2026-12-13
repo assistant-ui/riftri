@@ -43,7 +43,7 @@ riftri worktree remove ../app-login
 | --- | --- |
 | `riftri repair` | Resume or roll back an interrupted operation; `riftri status` shows recovery guidance |
 | `riftri gc` | Preview unused-base cleanup; apply with `riftri gc --apply` only after reviewing the plan |
-| `riftri worktree compact <path>` | Reclaim private storage in a pristine, full native-clone worktree; refuses untracked and ignored files |
+| `riftri worktree compact <path>` | Reclaim private storage in a pristine native-clone worktree, full or at its original cone selection; refuses untracked and ignored files |
 
 ## Machine-readable output
 

@@ -182,3 +182,10 @@ test("public guides match the reference on which checkout hooks block creation",
   assert.doesNotMatch(guide("filesystem-compatibility.md"), /required checkout hooks/);
   assert.match(guide("cli.md"), /`status`, `history`, `repair`/);
 });
+
+test("public CLI guide matches sparse compaction support", () => {
+  const cli = fs.readFileSync(path.join(root, "website/content/guides/cli.md"), "utf8");
+  // Compaction accepts a pristine cone-mode sparse view at its add-time selection.
+  assert.doesNotMatch(cli, /pristine, full native-clone/);
+  assert.match(cli, /original cone selection/);
+});
