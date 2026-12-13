@@ -27,6 +27,9 @@ worktrees. **Both are needed.**
 git worktree add ../app-auth -b feature/auth main
 ```
 
+Pass `-b <new-branch>`, `--detach`, or an existing local branch: other add
+forms, including a bare `git worktree add ../task`, are refused with exit 1.
+
 Other Git commands still go to Git. Riftri never edits your shell profile.
 
 ## Check or turn it off

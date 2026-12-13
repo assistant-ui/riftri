@@ -152,6 +152,19 @@ no shell activation at all. See
 [global-activation.md](global-activation.md) for the full compatibility
 matrix and edge cases.
 
+### `git worktree add` fails with "unsupported enabled Git worktree command"
+
+In an enabled repository the shim optimizes only `-b <new-branch>`,
+`--detach`, or an existing local branch as the second argument, and refuses
+other forms before creating anything, with exit status 1. The usual miss is a
+bare `git worktree add ../task`, where Git would name a new branch after the
+path: write `git worktree add -b task ../task` instead. Options such as `-B`,
+`-f`, `--lock`, `--orphan`, `--track` and `--no-checkout` are refused too, as is
+a tag, commit, remote-tracking ref or `HEAD` without `--detach`. The full list,
+with the fix for each, is in
+[global-activation.md](global-activation.md#which-git-worktree-add-forms-are-optimized).
+Set `RIFTRI_BYPASS=1` to run one command as ordinary Git.
+
 ### A custom `git` wrapper loops or misbehaves
 
 A pre-existing wrapper is captured as the real Git command. A wrapper that
