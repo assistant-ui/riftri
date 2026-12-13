@@ -4961,7 +4961,7 @@ fn add_worktree_inner_with_metadata(
             // before the journal, a kill in between left an empty bucket that
             // status reported as unowned forever.
             ensure_real_state_directory(&base_directory, "create repository base directory")?;
-            sync_parent(&base_directory)
+            sync_parent_before_journal(&base_directory, &state_directory)
         })
         .and_then(|()| {
             perform_add(
@@ -5172,7 +5172,7 @@ fn perform_add(
             .map_err(|source| io("remove empty checkout directory", destination, source))?;
         fs::rename(scratch, destination)
             .map_err(|source| io("activate native COW worktree view", destination, source))?;
-        sync_parent(destination)?;
+        sync_parent_before_journal(destination, store.directory())?;
         advance(
             store,
             journal,
@@ -8062,7 +8062,7 @@ fn create_state_layout(state_directory: &Path) -> Result<(), WorktreeError> {
     ] {
         ensure_real_state_directory(&directory, "create Riftri state directory")?;
     }
-    sync_parent(state_directory)?;
+    sync_parent_before_journal(state_directory, state_directory)?;
     Ok(())
 }
 
@@ -14608,6 +14608,21 @@ fn sync_parent(path: &Path) -> Result<(), WorktreeError> {
 
 #[cfg(target_os = "windows")]
 fn sync_parent(path: &Path) -> Result<(), WorktreeError> {
+    path.expect_parent().map(|_| ())
+}
+
+/// Flush the parent of `path` when a journal write in `state_directory` always
+/// follows before anything depends on it. On the state directory's device
+/// this is a barrier that the journal's full flush drains (decision D052).
+#[cfg(unix)]
+fn sync_parent_before_journal(path: &Path, journal_directory: &Path) -> Result<(), WorktreeError> {
+    let parent = path.expect_parent()?;
+    crate::durability::sync_directory_before_journal(parent, journal_directory)
+        .map_err(|source| io("sync parent directory", parent, source))
+}
+
+#[cfg(target_os = "windows")]
+fn sync_parent_before_journal(path: &Path, _journal_directory: &Path) -> Result<(), WorktreeError> {
     path.expect_parent().map(|_| ())
 }
 
@@ -26169,11 +26184,12 @@ mod tests {
     }
 
     /// Each journal write orders its content before its rename with a barrier
-    /// and makes both durable with one full flush of its directory, so on
-    /// macOS a warm add makes 7 barriers and 11 full flushes (7 journal
-    /// directories, plus the state directory, the base bucket, and the
-    /// destination parent), and a removal 4 and 7. Every other flush is
-    /// unchanged and stays full (decision D046).
+    /// and makes both durable with one full flush of its directory (decision
+    /// D046). A directory flush that a journal write always follows on the same
+    /// device is a barrier too (decision D052): the state layout, the journal
+    /// directory, the base bucket, and the destination parent. So on macOS a
+    /// warm add makes 11 barriers and 7 full flushes, one per journal write,
+    /// and a removal 5 and 6. Every other flush is unchanged and stays full.
     #[cfg(target_os = "macos")]
     #[test]
     fn journal_writes_order_their_content_with_a_barrier_and_one_full_flush() {
@@ -26225,22 +26241,15 @@ mod tests {
         take_flushes();
         add(&destination, "feature/flushes");
         let warm_add = take_flushes();
-        assert_eq!(counts(warm_add.clone()), (7, 11), "{warm_add:?}");
-        // Every barrier is answered by a full flush of the journal directory
-        // before anything else happens.
-        for (index, flush) in warm_add.iter().enumerate() {
-            if *flush == Flush::Barrier {
-                assert_eq!(warm_add.get(index + 1), Some(&Flush::Full), "{warm_add:?}");
-            }
-        }
+        assert_eq!(counts(warm_add.clone()), (11, 7), "{warm_add:?}");
+        // Every barrier is drained by a later full flush before the command
+        // returns: the last flush is full.
+        let drained = |flushes: &[Flush]| flushes.last() == Some(&Flush::Full);
+        assert!(drained(&warm_add), "{warm_add:?}");
         remove(&destination);
         let removal = take_flushes();
-        assert_eq!(counts(removal.clone()), (4, 7), "{removal:?}");
-        for (index, flush) in removal.iter().enumerate() {
-            if *flush == Flush::Barrier {
-                assert_eq!(removal.get(index + 1), Some(&Flush::Full), "{removal:?}");
-            }
-        }
+        assert_eq!(counts(removal.clone()), (5, 6), "{removal:?}");
+        assert!(drained(&removal), "{removal:?}");
         assert!(!destination.exists());
     }
 

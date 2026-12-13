@@ -7,6 +7,14 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Changed
 
+- On macOS, the directory flushes an add makes before a journal write on the
+  same volume (the state layout, the journal directory, the base bucket and
+  the destination parent) are `F_BARRIERFSYNC` instead of `F_FULLFSYNC`. The
+  directories are still flushed, and the next journal write's full flush makes
+  them durable before anything depends on them. A warm add now makes 7 full
+  flushes and 11 barriers instead of 11 and 7, and a removal 6 and 5 instead
+  of 7 and 4. A directory on another device than the journal still gets a
+  full flush. Linux and Windows are unchanged.
 - `riftri worktree add` starts its four independent read-only Git queries
   (`worktree list`, `config`, `--version` and `ls-tree -r`) at the same time,
   and runs the two `check-attr` queries for a tree with `.gitattributes` at
