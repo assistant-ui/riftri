@@ -18,6 +18,7 @@ pub(crate) enum FilesystemRacePoint {
     CollectionMarkerRemoved,
     BaseReadMiss,
     BaseReuseAfterExclusiveWait,
+    AddMetadataLockWait,
     AddIntentPersist,
     AddCleanCheck,
     ReconciliationInventoryLoaded,

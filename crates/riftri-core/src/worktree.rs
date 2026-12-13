@@ -4574,6 +4574,56 @@ fn add_worktree_inner(
     )
 }
 
+/// Refuse a `-b` add whose branch already exists. Git refuses it too, but
+/// only after Riftri has journaled the add.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn refuse_existing_new_branch(
+    git: &Git,
+    repository_root: &Path,
+    mode: &WorktreeMode,
+) -> Result<(), WorktreeError> {
+    if let WorktreeMode::NewBranch(branch) = mode
+        && git.local_branch_target(repository_root, branch)?.is_some()
+    {
+        return Err(WorktreeError::BranchAlreadyExists(format!(
+            "a branch named {} already exists; choose another name or check it out with an existing-branch add",
+            branch.to_string_lossy()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse an existing-branch add whose branch a registered worktree already
+/// has checked out. Git refuses it too, but only after Riftri has journaled
+/// the add.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn refuse_checked_out_branch(
+    worktrees: &[riftri_git::WorktreeInfo],
+    mode: &WorktreeMode,
+) -> Result<(), WorktreeError> {
+    let WorktreeMode::ExistingBranch(branch) = mode else {
+        return Ok(());
+    };
+    let mut reference = b"refs/heads/".to_vec();
+    reference.extend_from_slice(branch.as_encoded_bytes());
+    if let Some(holder) = worktrees
+        .iter()
+        .find(|worktree| worktree.branch.as_deref() == Some(reference.as_slice()))
+    {
+        let clear = if holder.prunable_reason.is_some() {
+            "; that worktree is gone, so run `git worktree prune` to release the branch"
+        } else {
+            ""
+        };
+        return Err(WorktreeError::BranchCheckedOut(format!(
+            "branch {} is already checked out at {}{clear}",
+            branch.to_string_lossy(),
+            holder.path.display()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn add_worktree_inner_with_metadata(
     request: AddWorktreeRequest,
@@ -4629,14 +4679,7 @@ fn add_worktree_inner_with_metadata(
     // an operational `git-failed` with unknown cleanup — and re-running a task
     // with the same branch name is one of the commonest agent mistakes
     // (#425). Checking here refuses before anything is written.
-    if let WorktreeMode::NewBranch(branch) = &request.mode
-        && git.local_branch_target(&repository_root, branch)?.is_some()
-    {
-        return Err(WorktreeError::BranchAlreadyExists(format!(
-            "a branch named {} already exists; choose another name or check it out with an existing-branch add",
-            branch.to_string_lossy()
-        )));
-    }
+    refuse_existing_new_branch(&git, &repository_root, &request.mode)?;
     if let WorktreeMode::ExistingBranch(branch) = &request.mode {
         let target = git
             .local_branch_target(&repository_root, branch)?
@@ -4675,25 +4718,7 @@ fn add_worktree_inner_with_metadata(
     // Git refuses a branch another worktree has checked out, but only after
     // Riftri has journaled the add, so re-running a task on the same branch
     // ended as an operational `git-failed` with unknown cleanup (#425).
-    if let WorktreeMode::ExistingBranch(branch) = &request.mode {
-        let mut reference = b"refs/heads/".to_vec();
-        reference.extend_from_slice(branch.as_encoded_bytes());
-        if let Some(holder) = registered_worktrees
-            .iter()
-            .find(|worktree| worktree.branch.as_deref() == Some(reference.as_slice()))
-        {
-            let clear = if holder.prunable_reason.is_some() {
-                "; that worktree is gone, so run `git worktree prune` to release the branch"
-            } else {
-                ""
-            };
-            return Err(WorktreeError::BranchCheckedOut(format!(
-                "branch {} is already checked out at {}{clear}",
-                branch.to_string_lossy(),
-                holder.path.display()
-            )));
-        }
-    }
+    refuse_checked_out_branch(&registered_worktrees, &request.mode)?;
     let checkout_config = git.config_values(&repository_root, CHECKOUT_CONFIG_KEYS)?;
     let sparse_directories = resolve_sparse_profile(
         &git,
@@ -4758,6 +4783,11 @@ fn add_worktree_inner_with_metadata(
     // is what actually prevents a duplicate journal: a second active journal
     // for one path wedges every later `remove` and `repair` with "multiple
     // active Riftri journals reference".
+    #[cfg(test)]
+    crate::test_hooks::fire(
+        crate::test_hooks::FilesystemRacePoint::AddMetadataLockWait,
+        &repository_root,
+    );
     let mut metadata_lock =
         acquire_git_worktree_metadata_lock(&repository.identity.common_git_dir)?;
     let mut claimants = add_journals_claiming_destination(&state_directory, &destination)?;
@@ -4795,9 +4825,13 @@ fn add_worktree_inner_with_metadata(
             },
         ));
     }
-    // The destination was validated before the lock was taken; a concurrent
-    // add or plain Git may have used it since.
+    // The destination and branch were validated before the lock was taken; a
+    // concurrent add or plain Git may have used them since. Without the branch
+    // rechecks, two adds of one branch both passed, and the loser journaled
+    // intent before Git refused it as an operational `git-failed`.
     let inventory = git.list_worktrees(&repository_root)?;
+    refuse_checked_out_branch(&inventory, &request.mode)?;
+    refuse_existing_new_branch(&git, &repository_root, &request.mode)?;
     if inventory
         .iter()
         .any(|worktree| paths_match(&worktree.path, &destination))
@@ -24236,6 +24270,105 @@ mod tests {
             Some(false),
             "the bucket must not exist before the journal that owns it"
         );
+    }
+
+    /// Runs an add whose branch conflict appears only after every precheck
+    /// passed, just before the worktree-metadata lock is taken, as a second
+    /// add of the same branch would. Returns the add's error and the state
+    /// directory's add journals.
+    fn add_racing_a_branch_conflict(
+        repository: &Path,
+        mode: WorktreeMode,
+        revision: &str,
+        race: impl FnOnce(&Path) + 'static,
+    ) -> (super::WorktreeError, Vec<PathBuf>) {
+        let root = repository.parent().unwrap().to_path_buf();
+        let state = root.join("state");
+        let _hook = crate::test_hooks::install(
+            crate::test_hooks::FilesystemRacePoint::AddMetadataLockWait,
+            race,
+        );
+        let error = add_worktree_inner(
+            AddWorktreeRequest {
+                repository: repository.to_path_buf(),
+                destination: root.join("view"),
+                revision: OsString::from(revision),
+                mode,
+                state_dir: Some(state.clone()),
+                sparse_directories: Vec::new(),
+            },
+            None,
+            true,
+        )
+        .expect_err("the raced add is refused");
+        let journals = fs::read_dir(state.join("operations"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension() == Some(std::ffi::OsStr::new("json")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(!root.join("view").exists(), "nothing may be created");
+        (error, journals)
+    }
+
+    /// Two adds of one branch both passed the checked-out precheck; the loser
+    /// journaled intent and Git's refusal surfaced as an operational
+    /// `git-failed` with a rolled-back journal left behind.
+    #[test]
+    fn a_branch_checked_out_while_the_add_waits_for_the_lock_is_a_policy_refusal() {
+        let (_fixture, repository, _state) = stable_root_fixture();
+        let other = repository.parent().unwrap().join("other");
+        git(&repository, &["branch", "feature"]);
+        let racer = repository.clone();
+        let (error, journals) = add_racing_a_branch_conflict(
+            &repository,
+            WorktreeMode::ExistingBranch(OsString::from("feature")),
+            "feature",
+            move |_| {
+                git(
+                    &racer,
+                    &["worktree", "add", "--quiet", "../other", "feature"],
+                )
+            },
+        );
+
+        let message = error.to_string();
+        assert!(
+            matches!(error, super::WorktreeError::BranchCheckedOut(_)),
+            "{message}"
+        );
+        assert!(message.contains("already checked out at"), "{message}");
+        assert!(journals.is_empty(), "{journals:?}");
+        let listed = git_output(&repository, &["worktree", "list", "--porcelain"]);
+        assert!(listed.contains("branch refs/heads/feature"), "{listed}");
+        assert_eq!(
+            fs::read_to_string(other.join("nested/tracked.txt")).unwrap(),
+            "tracked\n"
+        );
+    }
+
+    /// The `-b` mirror: a branch created by a concurrent add after the
+    /// precheck surfaced as `git-failed` instead of `branch-already-exists`.
+    #[test]
+    fn a_branch_created_while_the_add_waits_for_the_lock_is_a_policy_refusal() {
+        let (_fixture, repository, _state) = stable_root_fixture();
+        let racer = repository.clone();
+        let (error, journals) = add_racing_a_branch_conflict(
+            &repository,
+            WorktreeMode::NewBranch(OsString::from("task")),
+            "HEAD",
+            move |_| git(&racer, &["branch", "task"]),
+        );
+
+        let message = error.to_string();
+        assert!(
+            matches!(error, super::WorktreeError::BranchAlreadyExists(_)),
+            "{message}"
+        );
+        assert!(journals.is_empty(), "{journals:?}");
     }
 
     /// A Git child killed while writing the add's temporary index leaves
