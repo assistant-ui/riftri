@@ -75,3 +75,17 @@ test("checkout refusal lists name only non-cone sparse checkout", () => {
   assert.match(read("docs/custom-harness.md"),
     /\(troubleshooting\.md#conditional-git-configuration-is-rejected\)/);
 });
+
+test("the checkout hook refusal names hook.<name>.event and keeps hook scripts running", () => {
+  // Riftri runs an ordinary post-checkout script itself; only a
+  // hook.<name>.event registration for these events blocks an optimized add.
+  const unreleased = read("CHANGELOG.md").split(/\n## /)[1];
+  assert.ok(unreleased.startsWith("Unreleased\n"), "missing Unreleased section");
+  const architecture = read("docs/architecture.md");
+  for (const [file, text] of [["CHANGELOG.md", unreleased], ["docs/architecture.md", architecture]]) {
+    const flat = text.replace(/\s+/g, " ");
+    assert.doesNotMatch(flat, /refuses? configured (`post-checkout`|hooks)/, file);
+    assert.match(flat, /refuses? a `hook\.<name>\.event` (setting|registration)/, file);
+  }
+  assert.match(unreleased.replace(/\s+/g, " "), /`post-checkout` script .* still runs after the add/);
+});
