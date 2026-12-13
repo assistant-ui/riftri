@@ -182,3 +182,18 @@ test("public guides match the reference on which checkout hooks block creation",
   assert.doesNotMatch(guide("filesystem-compatibility.md"), /required checkout hooks/);
   assert.match(guide("cli.md"), /`status`, `history`, `repair`/);
 });
+
+test("exit-code sections say a failed post-checkout hook can share codes 1 to 3", () => {
+  const guide = (name) => fs.readFileSync(path.join(root, "website/content/guides", name), "utf8");
+  // A failed hook keeps the worktree and exits with the hook's own status, so
+  // an exit code without a policy receipt never means nothing changed.
+  for (const [name, text] of [
+    ["docs/cli.md", fs.readFileSync(path.join(root, "docs/cli.md"), "utf8").split("## Exit codes")[1].split("\n## ")[0]],
+    ["guides/cli.md", guide("cli.md")],
+    ["guides/custom-harness.md", guide("custom-harness.md")],
+  ]) {
+    assert.match(text, /post-checkout/, name);
+  }
+  assert.doesNotMatch(guide("cli.md"), /branch\s+on the status alone/);
+  assert.doesNotMatch(guide("custom-harness.md"), /or exit `3` →/);
+});

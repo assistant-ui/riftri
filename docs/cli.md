@@ -63,6 +63,14 @@ A policy refusal means nothing was changed; consult
 [decisions.md](decisions.md) for the forms Riftri refuses and `RIFTRI_BYPASS=1`
 to run one such command through ordinary Git instead.
 
+One exception shares these codes. When `worktree add` creates the worktree but
+the repository's `post-checkout` hook fails, Riftri keeps the worktree, as Git
+does, and exits with the hook's own code, which can be `1`, `2`, or `3`. The
+report still goes to stdout (`post_checkout.exit_code` under `--json`) and
+nothing is written to stderr. Treat exit `3` as a safe refusal only when
+`--json-errors` produced a policy receipt with `cleanup` `not-needed`; see
+[custom-harness.md](custom-harness.md#reading-results).
+
 ## Terminal interface
 
 Available starting with v0.3.2. Riftri uses Ratatui for guided setup and
