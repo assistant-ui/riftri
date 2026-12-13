@@ -55,6 +55,11 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- The Node API's `ManagedWorktree` type now declares `repository_native_hex`,
+  `branch_hex`, `locked_reason_hex`, `prunable_reason_hex` and
+  `base_path_native_hex`, which `worktree.list()` always returned. A
+  TypeScript object literal typed as a list report no longer fails to compile
+  on those keys.
 - Repository configuration reads fail closed when Git skips a `config` file
   it cannot open. On Windows another process replacing `.git/config` makes
   Git warn, drop the file and still answer from the rest, so `riftri.enabled`
