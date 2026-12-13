@@ -15,6 +15,18 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   flushes and 11 barriers instead of 11 and 7, and a removal 6 and 5 instead
   of 7 and 4. A directory on another device than the journal still gets a
   full flush. Linux and Windows are unchanged.
+- `riftri worktree add` looks up a `-b` or existing branch with `show-ref`
+  at the same time as its other read-only Git queries instead of before
+  them. Under the worktree-metadata lock, a `-b` add's `worktree list` and
+  `show-ref` rechecks also run at the same time, so the lock is held one Git
+  launch shorter. It spawns the same Git processes, and refusals and errors
+  still come in the same order, but an add naming an existing `-b` branch or
+  a missing branch now also runs the other read-only queries. In `GIT_TRACE2_EVENT` traces of cached adds on a
+  local Mac, the fewest serial Git launch stages before `git worktree add`
+  fell from 8 to 6 for `-b`, from 7 to 6 for an existing branch, and stayed
+  at 6 for a detached add. Timings on that run were too noisy to report: the
+  machine was running another test suite, and the A/A control differed by
+  up to 17%.
 - `riftri worktree add` starts its four independent read-only Git queries
   (`worktree list`, `config`, `--version` and `ls-tree -r`) at the same time,
   and runs the two `check-attr` queries for a tree with `.gitattributes` at

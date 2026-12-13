@@ -4575,15 +4575,15 @@ fn add_worktree_inner(
 }
 
 /// Refuse a `-b` add whose branch already exists. Git refuses it too, but
-/// only after Riftri has journaled the add.
+/// only after Riftri has journaled the add. `target` is the branch's current
+/// local target, which the caller has already looked up.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn refuse_existing_new_branch(
-    git: &Git,
-    repository_root: &Path,
     mode: &WorktreeMode,
+    target: Option<&ObjectId>,
 ) -> Result<(), WorktreeError> {
     if let WorktreeMode::NewBranch(branch) = mode
-        && git.local_branch_target(repository_root, branch)?.is_some()
+        && target.is_some()
     {
         return Err(WorktreeError::BranchAlreadyExists(format!(
             "a branch named {} already exists; choose another name or check it out with an existing-branch add",
@@ -4679,16 +4679,50 @@ fn add_worktree_inner_with_metadata(
     // an operational `git-failed` with unknown cleanup — and re-running a task
     // with the same branch name is one of the commonest agent mistakes
     // (#425). Checking here refuses before anything is written.
-    refuse_existing_new_branch(&git, &repository_root, &request.mode)?;
+    //
+    // The branch lookup and these four other read-only queries take none of
+    // each other's output, so they run at the same time and most of their
+    // process launches leave the critical path. Their results are still read
+    // in the order the checks below have always run, so the first refusal or
+    // error is unchanged. A refused add, or one naming a missing branch, now
+    // also runs the other queries, though; in a treeless partial clone, for
+    // example, `ls-tree` may lazily fetch the tree before a registered
+    // destination is refused.
+    let (branch_target, registered_worktrees, checkout_config, git_info, tree_entries) =
+        std::thread::scope(|scope| {
+            fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            }
+            let branch_target = match &request.mode {
+                WorktreeMode::NewBranch(branch) | WorktreeMode::ExistingBranch(branch) => {
+                    Some(scope.spawn(|| git.local_branch_target(&repository_root, branch)))
+                }
+                WorktreeMode::Detached => None,
+            };
+            let checkout_config =
+                scope.spawn(|| git.config_values(&repository_root, CHECKOUT_CONFIG_KEYS));
+            let git_info = scope.spawn(|| git.detect());
+            let tree_entries = scope.spawn(|| git.list_tree(&repository_root, &resolved.tree));
+            let registered_worktrees = git.list_worktrees(&repository_root);
+            (
+                branch_target.map(join),
+                registered_worktrees,
+                join(checkout_config),
+                join(git_info),
+                join(tree_entries),
+            )
+        });
+    let branch_target = branch_target.transpose()?.flatten();
+    refuse_existing_new_branch(&request.mode, branch_target.as_ref())?;
     if let WorktreeMode::ExistingBranch(branch) = &request.mode {
-        let target = git
-            .local_branch_target(&repository_root, branch)?
-            .ok_or_else(|| {
-                WorktreeError::InvalidRequest(format!(
-                    "existing local branch does not exist: {}",
-                    branch.to_string_lossy()
-                ))
-            })?;
+        let target = branch_target.ok_or_else(|| {
+            WorktreeError::InvalidRequest(format!(
+                "existing local branch does not exist: {}",
+                branch.to_string_lossy()
+            ))
+        })?;
         if target != resolved.commit {
             return Err(WorktreeError::InvalidRequest(format!(
                 "existing branch moved from {} to {} while the request was being validated",
@@ -4697,32 +4731,6 @@ fn add_worktree_inner_with_metadata(
             )));
         }
     }
-    // These four read-only queries take none of each other's output, so they
-    // run at the same time and most of their process launches leave the
-    // critical path. Their results are still read in the order the checks
-    // below have always run, so the first refusal or error is unchanged. A
-    // refused add now also runs the other queries, though; in a treeless
-    // partial clone, for example, `ls-tree` may lazily fetch the tree before
-    // a registered destination is refused.
-    let (registered_worktrees, checkout_config, git_info, tree_entries) =
-        std::thread::scope(|scope| {
-            fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
-                handle
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            }
-            let checkout_config =
-                scope.spawn(|| git.config_values(&repository_root, CHECKOUT_CONFIG_KEYS));
-            let git_info = scope.spawn(|| git.detect());
-            let tree_entries = scope.spawn(|| git.list_tree(&repository_root, &resolved.tree));
-            let registered_worktrees = git.list_worktrees(&repository_root);
-            (
-                registered_worktrees,
-                join(checkout_config),
-                join(git_info),
-                join(tree_entries),
-            )
-        });
     // Git also refuses a destination it still registers, even once the
     // directory is gone, but only after Riftri has journaled the add, and
     // rollback then mistook that stale registration for its own (#461).
@@ -4857,9 +4865,26 @@ fn add_worktree_inner_with_metadata(
     // concurrent add or plain Git may have used them since. Without the branch
     // rechecks, two adds of one branch both passed, and the loser journaled
     // intent before Git refused it as an operational `git-failed`.
-    let inventory = git.list_worktrees(&repository_root)?;
+    // A `-b` add's branch lookup runs beside the worktree list, so the lock
+    // is held one process launch shorter; the results are read in the same
+    // order as before.
+    let (inventory, new_branch_target) = match &request.mode {
+        WorktreeMode::NewBranch(branch) => std::thread::scope(|scope| {
+            let target = scope.spawn(|| git.local_branch_target(&repository_root, branch));
+            let inventory = git.list_worktrees(&repository_root);
+            let target = target
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (inventory, Some(target))
+        }),
+        WorktreeMode::ExistingBranch(_) | WorktreeMode::Detached => {
+            (git.list_worktrees(&repository_root), None)
+        }
+    };
+    let inventory = inventory?;
     refuse_checked_out_branch(&inventory, &request.mode)?;
-    refuse_existing_new_branch(&git, &repository_root, &request.mode)?;
+    let new_branch_target = new_branch_target.transpose()?.flatten();
+    refuse_existing_new_branch(&request.mode, new_branch_target.as_ref())?;
     if inventory
         .iter()
         .any(|worktree| paths_match(&worktree.path, &destination))
