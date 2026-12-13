@@ -4697,10 +4697,36 @@ fn add_worktree_inner_with_metadata(
             )));
         }
     }
+    // These four read-only queries take none of each other's output, so they
+    // run at the same time and most of their process launches leave the
+    // critical path. Their results are still read in the order the checks
+    // below have always run, so the first refusal or error is unchanged. A
+    // refused add now also runs the other queries, though; in a treeless
+    // partial clone, for example, `ls-tree` may lazily fetch the tree before
+    // a registered destination is refused.
+    let (registered_worktrees, checkout_config, git_info, tree_entries) =
+        std::thread::scope(|scope| {
+            fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            }
+            let checkout_config =
+                scope.spawn(|| git.config_values(&repository_root, CHECKOUT_CONFIG_KEYS));
+            let git_info = scope.spawn(|| git.detect());
+            let tree_entries = scope.spawn(|| git.list_tree(&repository_root, &resolved.tree));
+            let registered_worktrees = git.list_worktrees(&repository_root);
+            (
+                registered_worktrees,
+                join(checkout_config),
+                join(git_info),
+                join(tree_entries),
+            )
+        });
     // Git also refuses a destination it still registers, even once the
     // directory is gone, but only after Riftri has journaled the add, and
     // rollback then mistook that stale registration for its own (#461).
-    let registered_worktrees = git.list_worktrees(&repository_root)?;
+    let registered_worktrees = registered_worktrees?;
     if let Some(registered) = registered_worktrees
         .iter()
         .find(|worktree| paths_match(&worktree.path, &destination))
@@ -4719,21 +4745,23 @@ fn add_worktree_inner_with_metadata(
     // Riftri has journaled the add, so re-running a task on the same branch
     // ended as an operational `git-failed` with unknown cleanup (#425).
     refuse_checked_out_branch(&registered_worktrees, &request.mode)?;
-    let checkout_config = git.config_values(&repository_root, CHECKOUT_CONFIG_KEYS)?;
+    let checkout_config = checkout_config?;
     let sparse_directories = resolve_sparse_profile(
         &git,
         &repository_root,
         &request.sparse_directories,
         Some(&checkout_config),
     )?;
-    let compatibility = validate_resolved_compatibility(
+    let compatibility = refuse_compatibility_blockers(analyze_compatibility_with_tree_entries(
         &git,
+        &git_info?,
+        tree_entries?,
         &repository_root,
         &repository.identity.common_git_dir,
         &resolved,
         &sparse_directories,
         Some(checkout_config),
-    )?;
+    )?)?;
     let hooks_path = resolve_post_checkout_hooks_path(&git, compatibility.hooks_path.as_deref())?;
     validate_destination_path_semantics(&compatibility.checkout_paths, &destination)?;
     if !sparse_directories.is_empty() {
@@ -5900,6 +5928,13 @@ fn validate_resolved_compatibility(
         sparse_directories,
         checkout_config,
     )?;
+    refuse_compatibility_blockers(analysis)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn refuse_compatibility_blockers(
+    analysis: CompatibilityAnalysis,
+) -> Result<CompatibilityAnalysis, WorktreeError> {
     if let Some(blocker) = analysis.report.blockers.first() {
         return Err(WorktreeError::Unsupported(blocker.explanation.clone()));
     }
@@ -6647,7 +6682,31 @@ fn analyze_compatibility_with_git_info(
     sparse_directories: &[String],
     captured_config: Option<ConfigValues>,
 ) -> Result<CompatibilityAnalysis, WorktreeError> {
-    let entries = git.list_tree(repository, &resolved.tree)?;
+    analyze_compatibility_with_tree_entries(
+        git,
+        git_info,
+        git.list_tree(repository, &resolved.tree)?,
+        repository,
+        common_git_dir,
+        resolved,
+        sparse_directories,
+        captured_config,
+    )
+}
+
+/// [`analyze_compatibility_with_git_info`] over `entries`, the recursive
+/// listing of `resolved.tree` the caller already fetched.
+#[allow(clippy::too_many_arguments)]
+fn analyze_compatibility_with_tree_entries(
+    git: &Git,
+    git_info: &riftri_git::GitInfo,
+    entries: Vec<riftri_git::TreeEntry>,
+    repository: &Path,
+    common_git_dir: &Path,
+    resolved: &ResolvedRevision,
+    sparse_directories: &[String],
+    captured_config: Option<ConfigValues>,
+) -> Result<CompatibilityAnalysis, WorktreeError> {
     let paths = entries
         .iter()
         .map(|entry| entry.path.as_path())
