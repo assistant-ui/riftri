@@ -55,6 +55,13 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- Repository configuration reads fail closed when Git skips a `config` file
+  it cannot open. On Windows another process replacing `.git/config` makes
+  Git warn, drop the file and still answer from the rest, so `riftri.enabled`
+  could read as unset and the shim passed `git worktree remove --force` on a
+  managed view straight to Git, and local checkout settings such as
+  `core.autocrlf` could be lost. Riftri now retries such a read once and then
+  refuses it.
 - `riftri shell hook powershell` and `riftri shell deactivate powershell`
   handle paths such as `C:\Users\O’Brien` even when PowerShell reads their
   output using a legacy code page.
