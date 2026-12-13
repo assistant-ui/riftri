@@ -197,3 +197,10 @@ test("exit-code sections say a failed post-checkout hook can share codes 1 to 3"
   assert.doesNotMatch(guide("cli.md"), /branch\s+on the status alone/);
   assert.doesNotMatch(guide("custom-harness.md"), /or exit `3` →/);
 });
+
+test("public CLI guide matches sparse compaction support", () => {
+  const cli = fs.readFileSync(path.join(root, "website/content/guides/cli.md"), "utf8");
+  // Compaction accepts a pristine cone-mode sparse view at its add-time selection.
+  assert.doesNotMatch(cli, /pristine, full native-clone/);
+  assert.match(cli, /original cone selection/);
+});
