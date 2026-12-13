@@ -27,8 +27,10 @@ const CACHED_ADD_BUDGET: usize = 13;
 /// Git invocations for a cached add that checks out an existing local branch.
 const CACHED_EXISTING_BRANCH_ADD_BUDGET: usize = 15;
 /// Named revisions share HEAD's lookup; branch creation keeps its safety checks,
-/// including the branch-exists recheck under the worktree-metadata lock.
-const CACHED_NEW_BRANCH_ADD_BUDGET: usize = 16;
+/// including the branch-exists recheck under the worktree-metadata lock and
+/// one `check-ref-format --branch` that refuses a malformed name before the
+/// add is journaled.
+const CACHED_NEW_BRANCH_ADD_BUDGET: usize = 17;
 
 fn git(path: &Path, arguments: &[&str]) -> Output {
     let output = Command::new("git")

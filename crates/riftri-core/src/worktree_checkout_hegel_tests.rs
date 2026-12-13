@@ -864,6 +864,7 @@ fn lfs_paths_materialize_only_from_strict_pointers_and_verified_objects(tc: Test
 enum BadRequest {
     ExistingBranchMissing,
     NewBranchExists,
+    InvalidNewBranch,
     BranchCheckedOut,
     BranchHeldByDeletedWorktree,
     UnknownRevision,
@@ -880,9 +881,10 @@ enum BadRequest {
     SparseMissing,
 }
 
-const BAD_REQUESTS: [BadRequest; 16] = [
+const BAD_REQUESTS: [BadRequest; 17] = [
     BadRequest::ExistingBranchMissing,
     BadRequest::NewBranchExists,
+    BadRequest::InvalidNewBranch,
     BadRequest::BranchCheckedOut,
     BadRequest::BranchHeldByDeletedWorktree,
     BadRequest::UnknownRevision,
@@ -925,6 +927,12 @@ fn refuse_impossible_add(tc: &TestCase, tree: &[TreeFile], bad: BadRequest) {
         }
         BadRequest::NewBranchExists => {
             request.mode = super::super::WorktreeMode::NewBranch(branch("side"));
+        }
+        BadRequest::InvalidNewBranch => {
+            let name = tc.draw(gs::sampled_from(vec![
+                "bad name", "a..b", "-x", "HEAD", "x.lock",
+            ]));
+            request.mode = super::super::WorktreeMode::NewBranch(branch(name));
         }
         BadRequest::BranchCheckedOut | BadRequest::BranchHeldByDeletedWorktree => {
             let holder = plain_holder(&fixture, "side");

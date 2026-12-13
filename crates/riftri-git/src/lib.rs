@@ -2620,6 +2620,28 @@ impl Git {
         Ok(())
     }
 
+    /// Check a new branch name with the rules `git branch` applies, inside
+    /// `repository` so `@{-N}` expands against its checkout history.
+    pub fn validate_new_branch_name(
+        &self,
+        repository: &Path,
+        name: &OsStr,
+    ) -> Result<bool, GitError> {
+        // `--branch` takes its operand by position, so a name starting with
+        // `-` is checked rather than parsed as an option.
+        let arguments = [
+            OsString::from("check-ref-format"),
+            OsString::from("--branch"),
+            name.to_os_string(),
+        ];
+        let output = self.query_output_os(Some(repository), &arguments)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(128) => Ok(false),
+            _ => Err(command_failed(&arguments, &output)),
+        }
+    }
+
     /// Resolve a local branch only when that exact ref exists.
     pub fn local_branch_target(
         &self,

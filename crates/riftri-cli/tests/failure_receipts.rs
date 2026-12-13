@@ -940,7 +940,19 @@ fn requests_git_would_reject_are_refused_as_policy_before_anything_is_written() 
     repository_fixture(&unborn, false);
 
     let absent_object_id = "1".repeat(40);
-    let cases: [(&str, &std::path::Path, &[&str], &str); 5] = [
+    let cases: [(&str, &std::path::Path, &[&str], &str); 7] = [
+        (
+            "invalid-branch-name",
+            &repository,
+            &["--branch=bad name"],
+            "'bad name' is not a valid branch name",
+        ),
+        (
+            "dash-branch-name",
+            &repository,
+            &["--branch=-x"],
+            "'-x' is not a valid branch name",
+        ),
         (
             "branch-exists",
             &repository,

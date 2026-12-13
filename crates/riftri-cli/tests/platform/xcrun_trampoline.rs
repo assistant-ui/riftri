@@ -203,7 +203,7 @@ fn is_direct_query(arguments: &[String]) -> bool {
             rest.contains(&"--no-patch") && rest.contains(&"--no-show-signature")
         }
         ["worktree", "list", ..] | ["show-ref", ..] | ["symbolic-ref", ..] => true,
-        ["for-each-ref", ..] => true,
+        ["for-each-ref", ..] | ["check-ref-format", ..] => true,
         ["config", rest @ ..] => {
             rest.iter().any(|argument| {
                 matches!(*argument, "--get" | "--get-all" | "--get-regexp" | "--list")
