@@ -178,6 +178,26 @@ fn every_flag_the_skill_names_is_accepted_by_its_command() {
 }
 
 #[test]
+fn the_skill_says_a_failed_post_checkout_hook_still_created_the_worktree() {
+    // `worktree add` exits with the hook's code and prints its normal report,
+    // with no failure receipt. An agent told only to read the receipt would
+    // take that as a failed creation and retry, orphaning the view and branch.
+    let text = skill_text();
+    let prose = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for needle in [
+        "`post_checkout.exit_code`",
+        "`post_checkout.started`",
+        "the worktree was created",
+        "do not create another",
+    ] {
+        assert!(
+            prose.contains(needle),
+            "the skill must tell agents a failed post-checkout hook leaves the worktree created; missing {needle:?}"
+        );
+    }
+}
+
+#[test]
 fn the_scanner_reads_both_fenced_and_inline_commands() {
     // A fixture, not the real skill: a scanner that silently matched nothing
     // would make every assertion above vacuous.
