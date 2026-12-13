@@ -72,6 +72,11 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- With activation enabled, `git worktree remove` and `git worktree move` read
+  `--end-of-options` like `--`, as Git does, and treat a lone `-` as a path.
+  Before, `git worktree remove --end-of-options -scratch` on a managed view
+  named `-scratch` skipped both the journaled removal and the managed-path
+  guard, so real Git deleted the view outside the removal journal.
 - The Node API's `ManagedWorktree` type now declares `repository_native_hex`,
   `branch_hex`, `locked_reason_hex`, `prunable_reason_hex` and
   `base_path_native_hex`, which `worktree.list()` always returned. A

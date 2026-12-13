@@ -2238,6 +2238,20 @@ fn is_short_option_cluster(argument: &OsStr) -> bool {
     bytes.len() > 2 && bytes[0] == b'-' && bytes[1] != b'-'
 }
 
+/// Whether `argument` ends option parsing for a Git subcommand that parses
+/// its options with flags 0, as `git worktree remove` and `move` do: Git reads
+/// `--end-of-options` exactly like `--`.
+fn ends_options(argument: &OsStr) -> bool {
+    argument == "--" || argument == "--end-of-options"
+}
+
+/// Whether Git's option parser reads `argument` as an option. A lone `-` is a
+/// positional argument.
+fn is_option(argument: &OsStr) -> bool {
+    let bytes = argument.as_encoded_bytes();
+    bytes.len() > 1 && bytes[0] == b'-'
+}
+
 fn parse_enabled_remove(
     repository: &Path,
     repository_info: &RepositoryInfo,
@@ -2248,11 +2262,11 @@ fn parse_enabled_remove(
     let mut options = true;
     let mut positional = Vec::new();
     for argument in arguments {
-        if options && argument == "--" {
+        if options && ends_options(argument) {
             options = false;
         } else if options && matches!(argument.to_str(), Some("--force" | "-f")) {
             force = true;
-        } else if options && argument.to_string_lossy().starts_with('-') {
+        } else if options && is_option(argument) {
             return Ok(None);
         } else {
             positional.push(argument);
@@ -2305,7 +2319,7 @@ fn parse_enabled_move(
 ) -> Result<Option<MoveWorktreeRequest>, ActivationError> {
     let (source, destination) = match arguments {
         [source, destination] => (source, destination),
-        [separator, source, destination] if separator == "--" => (source, destination),
+        [separator, source, destination] if ends_options(separator) => (source, destination),
         _ => return Ok(None),
     };
     let source = Git::default().resolve_worktree_path(repository, directory, source)?;
@@ -2486,10 +2500,10 @@ fn positional_paths(arguments: &[OsString]) -> Vec<&OsStr> {
     arguments
         .iter()
         .filter_map(|argument| {
-            if options && argument == "--" {
+            if options && ends_options(argument) {
                 options = false;
                 None
-            } else if options && argument.to_string_lossy().starts_with('-') {
+            } else if options && is_option(argument) {
                 None
             } else {
                 Some(argument.as_os_str())
@@ -5038,6 +5052,125 @@ mod tests {
         assert!(
             error.to_string().contains("managed Riftri worktree"),
             "{error}"
+        );
+    }
+
+    /// Git reads `--end-of-options` like `--` in `git worktree remove` and
+    /// `move`, so a managed view whose name starts with a dash still reaches
+    /// the journaled path, or the guard, instead of ordinary Git.
+    #[cfg_attr(
+        not(any(
+            target_os = "macos",
+            all(
+                feature = "native-cow-integration",
+                any(target_os = "linux", target_os = "windows")
+            )
+        )),
+        ignore = "requires a native copy-on-write worktree backend"
+    )]
+    #[test]
+    fn end_of_options_names_a_dash_leading_managed_worktree() {
+        let parent = tempdir().expect("fixture parent");
+        let parent = fs::canonicalize(parent.path()).expect("canonical fixture parent");
+        let repository = parent.join("repository");
+        fs::create_dir(&repository).expect("create repository");
+        git(&repository, &["init", "--quiet"]);
+        git(&repository, &["config", "user.name", "Riftri Tests"]);
+        git(
+            &repository,
+            &["config", "user.email", "riftri@example.invalid"],
+        );
+        git(&repository, &["config", "core.autocrlf", "false"]);
+        fs::write(repository.join("tracked.txt"), "tracked\n").expect("write fixture");
+        git(&repository, &["add", "--", "tracked.txt"]);
+        git(&repository, &["commit", "--quiet", "-m", "initial"]);
+        enable_repository(&repository).expect("enable repository");
+        let view = parent.join("-scratch");
+        crate::add_worktree(crate::AddWorktreeRequest {
+            repository: repository.clone(),
+            destination: view.clone(),
+            revision: OsString::from("HEAD"),
+            mode: crate::WorktreeMode::Detached,
+            state_dir: None,
+            sparse_directories: Vec::new(),
+        })
+        .expect("create managed worktree");
+        let arguments = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        let inspected = riftri_git::Git::default()
+            .inspect_repository(&repository)
+            .expect("inspect repository");
+
+        let (removal, force) = super::parse_enabled_remove(
+            &repository,
+            &inspected,
+            &parent,
+            &arguments(&["--end-of-options", "-scratch"]),
+        )
+        .expect("parse removal")
+        .expect("the managed view after --end-of-options");
+        assert!(!force);
+        // A bare name is a worktree-list suffix selector, so the parsed path is
+        // Git's own spelling of the view, which on Windows is not verbatim.
+        assert_eq!(
+            fs::canonicalize(&removal.destination).expect("canonical removal"),
+            view
+        );
+        let (_, force) = super::parse_enabled_remove(
+            &repository,
+            &inspected,
+            &parent,
+            &arguments(&["-f", "--end-of-options", "-scratch"]),
+        )
+        .expect("parse forced removal")
+        .expect("the managed view after -f --end-of-options");
+        assert!(force);
+
+        let relocation = super::parse_enabled_move(
+            &repository,
+            &inspected,
+            &parent,
+            &arguments(&["--end-of-options", "-scratch", "moved"]),
+        )
+        .expect("parse move")
+        .expect("the managed view after --end-of-options");
+        assert_eq!(
+            fs::canonicalize(&relocation.source).expect("canonical move source"),
+            view
+        );
+        assert_eq!(relocation.destination, parent.join("moved"));
+
+        for operation in ["remove", "move"] {
+            let error = super::guard_managed_path_lifecycle(
+                &repository,
+                &inspected,
+                &parent,
+                &arguments(&["--bogus", "--end-of-options", "-scratch", "moved"]),
+                operation,
+            )
+            .expect_err("the guard must see the path after --end-of-options");
+            assert!(
+                error.to_string().contains("managed Riftri worktree"),
+                "{operation}: {error}"
+            );
+        }
+    }
+
+    /// Option parsing ends at the first `--` or `--end-of-options`; a later
+    /// `--end-of-options`, and a lone `-` anywhere, are positional, as in Git.
+    #[test]
+    fn positional_paths_follow_gits_end_of_options_rules() {
+        let arguments = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            super::positional_paths(&arguments(&["--", "--end-of-options"])),
+            ["--end-of-options"]
+        );
+        assert_eq!(
+            super::positional_paths(&arguments(&["--end-of-options", "--", "-x"])),
+            ["--", "-x"]
+        );
+        assert_eq!(
+            super::positional_paths(&arguments(&["-f", "-", "--force", "view"])),
+            ["-", "view"]
         );
     }
 

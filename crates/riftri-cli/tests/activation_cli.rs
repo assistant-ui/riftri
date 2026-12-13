@@ -2025,6 +2025,72 @@ fn enabled_forced_removal_of_a_managed_view_is_journaled() {
     );
 }
 
+/// Git reads `--end-of-options` like `--`, so `git worktree remove
+/// --end-of-options -scratch` names the managed view `-scratch`. It must take
+/// the journaled removal instead of reaching real Git.
+#[cfg(target_os = "macos")]
+#[test]
+fn enabled_removal_after_end_of_options_is_journaled() {
+    let fixture = RepositoryFixture::new();
+    let destination = fixture.directory.path().join("-scratch");
+    assert!(riftri(&fixture.repository, &["enable"]).status.success());
+    let added = Command::new(env!("CARGO_BIN_EXE_riftri"))
+        .args([
+            "exec",
+            "--",
+            "git",
+            "worktree",
+            "add",
+            "-b",
+            "feature/scratch",
+        ])
+        .arg(&destination)
+        .arg("HEAD")
+        .current_dir(&fixture.repository)
+        .output()
+        .expect("add managed worktree");
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+
+    let removal = Command::new(env!("CARGO_BIN_EXE_riftri"))
+        .args([
+            "exec",
+            "--",
+            "git",
+            "worktree",
+            "remove",
+            "--end-of-options",
+            "-scratch",
+        ])
+        .current_dir(&fixture.repository)
+        .output()
+        .expect("remove managed worktree");
+
+    assert!(
+        removal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removal.stderr)
+    );
+    assert!(!destination.exists());
+    let history = riftri(&fixture.repository, &["history", "--json"]);
+    assert!(
+        history.status.success(),
+        "{}",
+        String::from_utf8_lossy(&history.stderr)
+    );
+    let history: serde_json::Value =
+        serde_json::from_slice(&history.stdout).expect("parse history");
+    assert_eq!(history["counts"]["pending"], 0);
+    assert_eq!(history["counts"]["removed"], 1);
+    let status = riftri(&fixture.repository, &["status", "--json"]);
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).expect("parse status");
+    assert_eq!(status["operations"]["pending_removals"], 0);
+    assert_eq!(status["operations"]["completed_removals"], 1);
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn enabled_forced_removal_of_a_missing_managed_view_fails_closed() {
