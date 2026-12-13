@@ -667,44 +667,39 @@ fn doctor_accepts_missing_destination_parents_without_creating_them() {
 #[test]
 fn intercepted_add_in_a_repository_without_commits_behaves_like_git() {
     let directory = writable_tempdir().expect("fixture directory");
-    let repository = directory.path().join("repository");
-    fs::create_dir(&repository).expect("create repository");
-    assert!(git(&repository, &["init", "--quiet"]).status.success());
-    assert!(riftri(&repository, &["enable"]).status.success());
+    let plain_repo = directory.path().join("plain/repository");
+    let enabled_repo = directory.path().join("enabled/repository");
+    for repo in [&plain_repo, &enabled_repo] {
+        fs::create_dir_all(repo).expect("create repository");
+        assert!(git(repo, &["init", "--quiet"]).status.success());
+    }
+    assert!(riftri(&enabled_repo, &["enable"]).status.success());
 
-    let plain = git(
-        &repository,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "plain-task",
-            directory.path().join("plain").to_str().unwrap(),
-        ],
-    );
+    let destination = "../view";
+    let arguments = ["worktree", "add", "-b", "task", destination];
+    let plain = git(&plain_repo, &arguments);
     let intercepted = Command::new(env!("CARGO_BIN_EXE_riftri"))
-        .args(["exec", "--", "git", "worktree", "add", "-b", "task"])
-        .arg(directory.path().join("intercepted"))
-        .current_dir(&repository)
+        .args(["exec", "--", "git"])
+        .args(arguments)
+        .current_dir(&enabled_repo)
         .output()
         .expect("intercepted add");
 
     assert_eq!(
-        intercepted.status.success(),
-        plain.status.success(),
+        intercepted.status.code(),
+        plain.status.code(),
         "plain Git: {}\nintercepted: {}",
         String::from_utf8_lossy(&plain.stderr),
         String::from_utf8_lossy(&intercepted.stderr)
     );
     if plain.status.success() {
-        let head = git(
-            &directory.path().join("intercepted"),
-            &["symbolic-ref", "HEAD"],
-        );
+        let head = git(&enabled_repo.join(destination), &["symbolic-ref", "HEAD"]);
         assert_eq!(
             String::from_utf8_lossy(&head.stdout).trim(),
             "refs/heads/task"
         );
+    } else {
+        assert_eq!(intercepted.stderr, plain.stderr);
     }
 }
 

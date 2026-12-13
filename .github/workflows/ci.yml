@@ -665,7 +665,7 @@ jobs:
           make -C "${archive%.tar.xz}" -j"$(nproc)" prefix="$RUNNER_TEMP/git-floor" \
             NO_GETTEXT=YesPlease NO_TCLTK=YesPlease install
 
-      - name: Run lifecycle tests and installed npm workflow on the Git floor
+      - name: Run lifecycle tests, shim tests, and the installed npm workflow on the Git floor
         if: matrix.filesystem == 'btrfs'
         env:
           RIFTRI_REQUIRE_REFLINK: "1"
@@ -682,6 +682,8 @@ jobs:
           fi
           cargo test --locked -p riftri-git --lib
           cargo test --locked -p riftri-core --features native-cow-integration --test worktree
+          cargo test --locked -p riftri-core --features native-cow-integration --lib activation::tests::
+          cargo test --locked -p riftri-cli --test activation_cli
           pnpm run smoke:installed
 
       - name: Unmount disposable test volume

@@ -32,7 +32,7 @@ test("native backend jobs exercise the globally installed npm command", async ()
   }
 });
 
-test("Btrfs runs the lifecycle suites and installed package on the declared Git floor", async () => {
+test("Btrfs tests the lifecycle, shim, and installed package on the declared Git floor", async () => {
   const source = await readFile(
     path.resolve(__dirname, "../../crates/riftri-git/src/lib.rs"),
     "utf8",
@@ -59,6 +59,11 @@ test("Btrfs runs the lifecycle suites and installed package on the declared Git 
     lifecycle.run,
     /cargo test --locked -p riftri-core --features native-cow-integration --test worktree/,
   );
+  assert.match(
+    lifecycle.run,
+    /^cargo test --locked -p riftri-core --features native-cow-integration --lib activation::tests::$/m,
+  );
+  assert.match(lifecycle.run, /^cargo test --locked -p riftri-cli --test activation_cli$/m);
 });
 
 test("quality job test-executes both the tui and default/plain builds", async () => {
