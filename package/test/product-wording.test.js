@@ -22,6 +22,17 @@ test("both Node guides read the recovery command from the error receipt", () => 
   }
 });
 
+test("compaction guidance covers entries a clean Git status can hide", () => {
+  const compact = read("docs/cli.md").split("### `riftri worktree compact [OPTIONS] <PATH>`")[1]
+    .split("\n### ")[0];
+  assert.match(compact, /ignored\s+files/i);
+  assert.match(compact, /empty\s+directories/i);
+
+  const advice = read("docs/build-caches.md").split("\n- ")
+    .find((bullet) => bullet.includes("riftri worktree compact"));
+  assert.match(advice, /`git status --ignored`/);
+});
+
 test("current product copy describes capabilities without blanket maturity labels", () => {
   // Historical changelog entries keep the wording used by those releases.
   for (const file of [

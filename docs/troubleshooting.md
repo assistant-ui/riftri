@@ -267,8 +267,9 @@ allocation.
 
 - `riftri gc` plans collection of immutable bases with no journaled
   references; nothing is deleted until you re-run with `--apply`.
-- `riftri worktree compact <path>` replaces a *clean* managed worktree with a
-  fresh native COW view, returning its storage cost to that of a new view.
+- [`riftri worktree compact <path>`](cli.md#riftri-worktree-compact-options-path)
+  replaces a pristine managed worktree with a fresh native COW view. Tracked
+  changes, untracked or ignored files, and extra empty directories block it.
 
 ## Installation
 

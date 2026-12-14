@@ -349,8 +349,10 @@ Repair resumes or rolls back interrupted journaled operations conservatively,
 skips operations still owned by live processes, and exits non-zero if anything
 needs manual attention. It is safe to run repeatedly and on a schedule.
 
-Long-lived views that accumulated private storage from since-reverted edits
-can be reset onto a fresh base without losing their Git identity:
+Compaction reclaims private storage from reverted edits in a long-lived view
+while preserving its Git identity. It requires a pristine worktree. Tracked
+changes, untracked or ignored files, and extra empty directories block it.
+See the [compaction requirements](cli.md#riftri-worktree-compact-options-path).
 
 ```console
 $ riftri worktree compact ../app-auth
