@@ -18,6 +18,10 @@ On Linux, a runtime error can mean the wrong glibc/musl binary; rerun the
 
 ## Unsupported storage or checkout
 
+Even if doctor reports ready, a worktree on another volume needs an explicit
+add such as `riftri worktree add <dest> --detach --state-dir <dir>` with both
+paths on that volume.
+
 Check [filesystem compatibility](filesystem-compatibility.md). Custom
 filters and submodules also block creation. Missing LFS objects:
 [Git LFS](git-lfs.md). Partial checkout: [sparse directories](sparse-checkout.md).

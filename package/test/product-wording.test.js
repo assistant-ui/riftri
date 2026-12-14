@@ -22,6 +22,12 @@ test("both Node guides read the recovery command from the error receipt", () => 
   }
 });
 
+test("troubleshooting gives the explicit add command for a cross-volume destination", () => {
+  for (const file of ["docs/troubleshooting.md", "website/content/guides/troubleshooting.md"]) {
+    assert.match(read(file), /\briftri worktree add\b[^\n`]* --state-dir \S+/, file);
+  }
+});
+
 test("current product copy describes capabilities without blanket maturity labels", () => {
   // Historical changelog entries keep the wording used by those releases.
   for (const file of [

@@ -45,6 +45,32 @@ guide](agent-integration.md).
 
 ## Worktree creation
 
+### `state directory ... and destination ... are on different volumes; pass --state-dir on the destination filesystem volume`
+
+By default, Riftri stores its immutable bases in `<common-git-dir>/riftri`.
+If the worktree is on another volume, such as an external SSD or a second APFS,
+Btrfs, or ReFS volume, `riftri worktree add` exits with code 3. The
+`--json-errors` receipt reports `unsupported-checkout` in the `policy` category.
+`riftri doctor --destination <path>` can report ready because it probes the
+destination backend without comparing the two volumes.
+
+An intercepted `git worktree add` always uses the default state directory.
+For a managed worktree on an SSD mounted at `/Volumes/Work`, give the explicit
+add a separate state directory on that SSD.
+
+```sh
+riftri worktree add /Volumes/Work/app-auth --detach --state-dir /Volumes/Work/riftri-state
+```
+
+For an ordinary full checkout, use `RIFTRI_BYPASS=1 git worktree add --detach /Volumes/Work/app-auth`.
+
+After a managed add, `riftri worktree owner` and `riftri worktree inspect` find
+the registered state directory automatically, as do intercepted `git worktree remove`
+and `git worktree move`. Pass the same `--state-dir` to `riftri status`,
+`riftri repair`, `riftri gc`, and `riftri worktree list` to select that state.
+Use `riftri worktree list --all-states` to list worktrees across all registered
+state directories. For existing worktrees, see the [limits of `--state-dir`](#cleanup-stops-because-an-immutable-base-directory-is-a-symbolic-link).
+
 ### "Backend unavailable" or creation refuses to run
 
 Riftri needs a copy-on-write-capable filesystem at the destination: APFS on
