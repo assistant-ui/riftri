@@ -22,6 +22,12 @@ test("both Node guides read the recovery command from the error receipt", () => 
   }
 });
 
+test("both troubleshooting guides show an explicit add with state on the destination volume", () => {
+  for (const file of ["docs/troubleshooting.md", "website/content/guides/troubleshooting.md"]) {
+    assert.match(read(file), /\briftri worktree add [^\n`]*--state-dir \S+/, file);
+  }
+});
+
 test("compaction guidance covers entries a clean Git status can hide", () => {
   const compact = read("docs/cli.md").split("### `riftri worktree compact [OPTIONS] <PATH>`")[1]
     .split("\n### ")[0];
