@@ -76,6 +76,20 @@ test("public docs do not call sparse checkout unsupported", () => {
   );
 });
 
+test("install and Node API guides state the npm package's minimum Node.js version", () => {
+  const { engines } = JSON.parse(read("package.json"));
+  const requirement = `Node.js ${engines.node.replace(/^>=/, "")} or newer`;
+  for (const guide of [
+    "docs/install.md",
+    "docs/node-api.md",
+    "website/content/guides/installation.md",
+    "website/content/guides/node-api.md",
+  ]) {
+    const text = read(guide).replace(/\s+/g, " ");
+    assert.ok(text.includes(requirement), `${guide} must state "${requirement}"`);
+  }
+});
+
 test("both Node API guides describe npm availability the same way", () => {
   // The rendered page and the canonical Markdown are separate files, so they
   // drifted: riftri.dev/docs/node-api still told readers npm was blocked long

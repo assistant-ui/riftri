@@ -1,6 +1,6 @@
 # Installing Riftri
 
-Requires Git. Riftri is a native executable; no Node.js or Rust toolchain.
+Riftri requires Git. The standalone executable runs without Node.js or a Rust toolchain.
 
 ## macOS and Linux
 
@@ -45,8 +45,8 @@ riftri setup
 Rerun the installer to update. Pinned versions, manual downloads, and
 uninstall steps: **View .md** at the top of this page.
 [GitHub releases](https://github.com/assistant-ui/riftri/releases) provides
-standalone binaries, and `npm install --global riftri` fetches the one for
-your platform.
+standalone binaries. The npm package requires Node.js 18.18 or newer.
+Run `npm install --global riftri` to install the binary for your platform.
 
 Neither installer edits your shell profile or enables Git interception.
 Problems? See [troubleshooting](troubleshooting.md).

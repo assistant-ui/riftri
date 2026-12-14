@@ -310,6 +310,8 @@ latest release's published `SHA256SUMS` every day.
 
 ## npm
 
+The `riftri` npm package requires Node.js 18.18 or newer.
+
 ```sh
 npm install --global riftri
 ```
