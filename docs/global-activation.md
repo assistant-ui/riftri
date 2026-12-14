@@ -36,6 +36,8 @@ without inspecting the repository first.
 In an enabled repository the shim optimizes a small set of `git worktree add`
 forms, runs a few others as plain Git, and refuses everything else. Riftri never
 quietly turns an optimized add into a full checkout.
+An optimized add always uses `<common-git-dir>/riftri` for state, so a
+destination on another volume needs an [explicit add with `--state-dir`](troubleshooting.md#worktree-creation).
 
 Optimized:
 

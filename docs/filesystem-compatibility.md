@@ -26,6 +26,10 @@ must remain shared until the first data write.
 
 ## Platform boundaries
 
+The state directory (default `<common-git-dir>/riftri`) must share a volume
+with the new worktree, so use an [explicit add with `--state-dir`](troubleshooting.md#worktree-creation)
+for a destination on another volume.
+
 Git does not store extended attributes, so Riftri does not promise to recreate
 xattrs from a commit. The guarantee is that xattrs added while working remain
 private to that worktree. The certified xattr names use the native user space:
