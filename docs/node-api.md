@@ -195,6 +195,7 @@ These are exported so a runner can branch on `error.exitCode` directly.
 
 ## Availability
 
+The `riftri` npm package requires Node.js 18.18 or newer.
 `npm install riftri` works on macOS, Linux, and Windows (x64 and ARM64). The
 package pulls the matching native binary as an optional dependency, so the
 client and the CLI arrive together.
