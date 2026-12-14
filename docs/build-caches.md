@@ -66,9 +66,11 @@ look like compiler or bundler bugs, which makes them expensive to diagnose.
   copy-on-write at no extra cost. Committing a large generated file is not free
   in Git, but it is close to free across worktrees.
 - **Reclaim space from long-lived worktrees.** A view that has built and
-  reverted retains private blocks. `riftri worktree compact <path>` returns a
-  pristine worktree to the cost of a fresh view; see the
-  [CLI reference](cli.md).
+  reverted can retain private blocks. Even ignored build output and dependency
+  directories such as `target/` and `node_modules/` block compaction. Run
+  `git status --ignored` in the view and remove those directories first.
+  Once the view is pristine, [`riftri worktree compact <path>`](cli.md#riftri-worktree-compact-options-path)
+  returns it to the cost of a fresh view.
 
 ## Checking what a worktree actually costs
 
