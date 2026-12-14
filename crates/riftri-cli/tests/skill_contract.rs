@@ -198,6 +198,23 @@ fn the_skill_says_a_failed_post_checkout_hook_still_created_the_worktree() {
 }
 
 #[test]
+fn the_skill_names_every_optimized_shim_add_form() {
+    let text = skill_text();
+    let prose = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for form in [
+        "git worktree add -b <new-branch> <path> [<start>]",
+        "git worktree add --detach <path> [<commit>]",
+        "git worktree add <path> <existing-local-branch>",
+    ] {
+        assert!(prose.contains(form), "the skill must list `{form}`");
+    }
+    assert!(
+        !prose.contains("tag or remote ref without `--detach`"),
+        "the shim also accepts tags and remote refs as start points with `-b`"
+    );
+}
+
+#[test]
 fn the_scanner_reads_both_fenced_and_inline_commands() {
     // A fixture, not the real skill: a scanner that silently matched nothing
     // would make every assertion above vacuous.

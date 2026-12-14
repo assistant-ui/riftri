@@ -79,12 +79,19 @@ To start it in an existing registered worktree, use
 worktree or imply repository enablement.
 
 Inside that process tree, supported `git worktree` commands resolve through a
-scoped PATH shim. Ordinary Git commands pass through. Create worktrees with
-`git worktree add -b <new-branch> <path> [<start>]` or
-`git worktree add --detach <path> [<commit>]`: a bare path, `-B`, `--force`,
-`--lock`, `--track`, or a tag or remote ref without `--detach` is refused with
-exit status 1. Absolute Git executables,
-embedded Git libraries, and separately launched IDE processes are not covered.
+scoped PATH shim. Ordinary Git commands pass through. The shim optimizes three forms.
+
+- `git worktree add -b <new-branch> <path> [<start>]`
+- `git worktree add --detach <path> [<commit>]`
+- `git worktree add <path> <existing-local-branch>`
+
+The shim exits with status 1 for a bare path or options such as `-B`, `--force`,
+`--lock`, and `--track`. Without `-b` or `--detach`, it also refuses a second
+argument other than a local branch, such as a tag, raw commit, remote-tracking
+ref, or `HEAD`. See the [full table of add forms](https://github.com/assistant-ui/riftri/blob/main/docs/global-activation.md#which-git-worktree-add-forms-are-optimized).
+
+Absolute Git executables, embedded Git libraries, and separately launched IDE
+processes are not covered.
 Enabling a repository alone cannot retrofit the wrapper into a running agent.
 The agent still needs a task or harness that calls for a separate worktree;
 Riftri changes how it is created, not whether it is created.
