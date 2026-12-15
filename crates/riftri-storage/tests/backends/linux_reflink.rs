@@ -49,6 +49,64 @@ fn active_probe_leaves_no_directory_entries() {
 }
 
 #[test]
+fn active_probe_succeeds_without_syncing_files() {
+    let fixture = tempdir().expect("fixture directory");
+    if !reflink_available(fixture.path()) {
+        return;
+    }
+
+    // A seccomp filter lasts for the lifetime of the thread that installed it.
+    let capability = std::thread::spawn(move || {
+        // SAFETY: These BPF constructors produce plain instructions. The kernel
+        // copies the live filter array during prctl and only filters this thread.
+        unsafe {
+            let syscall = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+            let equals = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+            let ret = (libc::BPF_RET | libc::BPF_K) as u16;
+            let mut filter = [
+                libc::BPF_STMT(syscall, std::mem::offset_of!(libc::seccomp_data, nr) as u32),
+                libc::BPF_JUMP(equals, libc::SYS_fsync as u32, 1, 0),
+                libc::BPF_JUMP(equals, libc::SYS_fdatasync as u32, 0, 1),
+                libc::BPF_STMT(ret, libc::SECCOMP_RET_ERRNO | libc::EIO as u32),
+                libc::BPF_STMT(ret, libc::SECCOMP_RET_ALLOW),
+            ];
+            let program = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_mut_ptr(),
+            };
+            assert_eq!(
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize),
+                0,
+                "set no_new_privs: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(
+                libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER as usize,
+                    &program,
+                    0usize,
+                    0usize
+                ),
+                0,
+                "install probe syscall filter: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        ReflinkCloner::probe(fixture.path())
+    })
+    .join()
+    .expect("probe thread");
+
+    assert_eq!(
+        capability.status,
+        CapabilityStatus::Supported,
+        "{}",
+        capability.explanation
+    );
+}
+
+#[test]
 fn clones_a_tree_with_private_writes_and_git_modes() {
     let fixture = tempdir().expect("fixture directory");
     if !reflink_available(fixture.path()) {
