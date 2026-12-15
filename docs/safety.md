@@ -140,12 +140,15 @@ For a tool that deletes directories and installs a root-owned helper, the
 build pipeline is treated as part of the safety surface:
 
 - [`ci.yml`](../.github/workflows/ci.yml) runs `cargo-deny` (advisories,
-  licenses, bans, sources) on every push and pull request, checks the
+  licenses, bans, sources) on pushes to `main` and on pull requests, checks the
   workspace on the declared minimum supported Rust toolchain (1.88), and
   builds and tests with `--locked` so lockfile drift cannot slip in. All
   GitHub Actions are pinned to full commit SHAs.
-- [`release.yml`](../.github/workflows/release.yml) verifies the exact
-  expected asset set and every SHA-256 checksum before publishing, then
+- On release tags and manual rehearsals, [`release.yml`](../.github/workflows/release.yml)
+  runs `cargo-deny` on the locked dependencies with all features enabled.
+  It checks RustSec advisories and yanked crates, licenses, crate bans, and
+  dependency sources. A failure skips every binary build. The workflow verifies
+  the exact expected asset set and every SHA-256 checksum before publishing, then
   attests build provenance for all release tarballs and `SHA256SUMS` with
   `actions/attest-build-provenance`. Publishing an existing release fails
   safely rather than replacing published assets. The npm publish job requests
