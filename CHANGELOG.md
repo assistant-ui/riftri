@@ -5,6 +5,8 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ## Unreleased
 
+## [0.7.2] - 2026-12-14
+
 ### Changed
 
 - On macOS, the directory flushes an add makes before a journal write on the
