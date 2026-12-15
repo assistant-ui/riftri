@@ -18,8 +18,8 @@ struct FileClone {
 pub(crate) fn probe(directory: &Path) -> std::io::Result<()> {
     let mut source = unnamed_file(directory)?;
     source.write_all(b"riftri-reflink-probe")?;
-    source.sync_all()?;
     let mut destination = unnamed_file(directory)?;
+    // FICLONE handles dirty source data. Neither unnamed file needs to survive a crash.
     rustix::fs::ioctl_ficlone(&destination, &source)
         .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))?;
 
