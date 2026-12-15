@@ -17,16 +17,15 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::worktree::{
-    AccountingScope, git_command_root, managed_worktree_paths_in, move_worktree_inspected,
-    prune_worktrees_inspected, remove_worktree_inspected, repository_state_directories_with_git,
-    storage_accounting_scoped,
+    AccountingScope, add_worktree_with_tracking, git_command_root, managed_worktree_paths_in,
+    move_worktree_inspected, prune_worktrees_inspected, remove_worktree_inspected,
+    repository_state_directories_with_git, storage_accounting_scoped,
 };
 use crate::{
     AddWorktreeRequest, AddWorktreeResult, MoveWorktreeRequest, MoveWorktreeResult,
     PruneWorktreesRequest, PruneWorktreesResult, RemoveWorktreeRequest, RemoveWorktreeResult,
-    WORKTREE_METADATA_ENV, WorktreeError, WorktreeMetadata, WorktreeMode,
-    add_worktree_with_metadata, force_remove_worktree, move_worktree, prune_worktrees,
-    remove_worktree,
+    WORKTREE_METADATA_ENV, WorktreeError, WorktreeMetadata, WorktreeMode, force_remove_worktree,
+    move_worktree, prune_worktrees, remove_worktree,
 };
 
 pub const ENABLED_CONFIG_KEY: &str = "riftri.enabled";
@@ -76,6 +75,8 @@ pub enum GitProxyPlan {
     OptimizedAdd {
         request: AddWorktreeRequest,
         quiet: bool,
+        /// The value of `-c branch.autoSetupMerge=<value>`, if given.
+        auto_setup_merge: Option<OsString>,
     },
     OptimizedRemove(RemoveWorktreeRequest),
     OptimizedForceRemove(RemoveWorktreeRequest),
@@ -394,6 +395,7 @@ fn plan_command_reading(
             directory,
             &arguments[context.command_index + 2..],
             context.global_options,
+            context.auto_setup_merge,
         )?,
         "remove" => plan_enabled_remove(
             &repository,
@@ -449,8 +451,16 @@ pub fn proxy_git_command(
         GitProxyPlan::Passthrough => Ok(GitProxyOutcome::Passthrough(exit_status_code(
             Git::default().passthrough(arguments)?,
         ))),
-        GitProxyPlan::OptimizedAdd { request, quiet } => {
-            match add_worktree_with_metadata(request, WorktreeMetadata::from_environment()?) {
+        GitProxyPlan::OptimizedAdd {
+            request,
+            quiet,
+            auto_setup_merge,
+        } => {
+            match add_worktree_with_tracking(
+                request,
+                WorktreeMetadata::from_environment()?,
+                auto_setup_merge.as_deref(),
+            ) {
                 Ok(result) => Ok(GitProxyOutcome::OptimizedAdd { result, quiet }),
                 // `HEAD` has no commit, so there is nothing to clone. The refusal
                 // comes before anything is recorded or created, so let Git decide,
@@ -1465,6 +1475,10 @@ struct CommandContext {
     git_directory: Option<PathBuf>,
     command_index: usize,
     global_options: GlobalOptionScope,
+    /// The last `-c branch.autoSetupMerge=<value>`. It only affects the
+    /// upstream of a new branch, so an add passes it on and the other
+    /// commands ignore it.
+    auto_setup_merge: Option<OsString>,
     /// Aliases defined for this one invocation via `-c alias.<name>=<body>`
     /// or `--config-env alias.<name>=<variable>`. Git gives these the highest
     /// configuration precedence, so an alias planner that only reads the
@@ -1496,6 +1510,14 @@ fn record_invocation_alias(aliases: &mut Vec<(String, Vec<u8>)>, assignment: &Os
         return;
     }
     aliases.push((name.to_ascii_lowercase(), body.to_vec()));
+}
+
+/// The value of a `branch.autoSetupMerge=<value>` assignment. The key on its
+/// own, which Git reads as `true`, is still refused.
+fn auto_setup_merge_value(assignment: &OsStr) -> Option<OsString> {
+    let (key, value) = split_assignment(assignment)?;
+    key.eq_ignore_ascii_case("branch.autoSetupMerge")
+        .then(|| value.to_os_string())
 }
 
 /// Split a `key=value` argument at its first `=` without requiring either
@@ -1911,6 +1933,7 @@ fn command_contexts(current_directory: &Path, arguments: &[OsString]) -> Vec<Com
     let mut repository = current_directory.to_path_buf();
     let mut git_directory = None;
     let mut global_options = GlobalOptionScope::None;
+    let mut auto_setup_merge = None;
     let mut invocation_aliases = Vec::new();
     let mut possible_value_index = None;
     let mut index = 0;
@@ -1949,8 +1972,12 @@ fn command_contexts(current_directory: &Path, arguments: &[OsString]) -> Vec<Com
             let Some(assignment) = arguments.get(index + 1) else {
                 break;
             };
-            record_invocation_alias(&mut invocation_aliases, assignment);
-            global_options.observe(GlobalOptionScope::Significant);
+            if let Some(value) = auto_setup_merge_value(assignment) {
+                auto_setup_merge = Some(value);
+            } else {
+                record_invocation_alias(&mut invocation_aliases, assignment);
+                global_options.observe(GlobalOptionScope::Significant);
+            }
             index += 2;
         } else if argument == "--config-env" {
             let Some(assignment) = arguments.get(index + 1) else {
@@ -2022,6 +2049,7 @@ fn command_contexts(current_directory: &Path, arguments: &[OsString]) -> Vec<Com
                 git_directory,
                 command_index: index,
                 global_options,
+                auto_setup_merge: auto_setup_merge.clone(),
                 invocation_aliases: invocation_aliases.clone(),
             });
             if possible_value_index != Some(index) {
@@ -2066,6 +2094,7 @@ fn plan_enabled_add(
     directory: &Path,
     arguments: &[OsString],
     global_options: GlobalOptionScope,
+    auto_setup_merge: Option<OsString>,
 ) -> Result<GitProxyPlan, ActivationError> {
     if requests_git_help(arguments) {
         return Ok(GitProxyPlan::Passthrough);
@@ -2080,8 +2109,15 @@ fn plan_enabled_add(
         // Nothing about the request is unreproducible, but Riftri also gains
         // nothing by claiming the option: ordinary Git honors it exactly.
         GlobalOptionScope::CheckoutNeutral => Ok(GitProxyPlan::Passthrough),
-        GlobalOptionScope::None => parse_enabled_add(repository, directory, arguments)
-            .map(|(request, quiet)| GitProxyPlan::OptimizedAdd { request, quiet }),
+        GlobalOptionScope::None => {
+            parse_enabled_add(repository, directory, arguments).map(|(request, quiet)| {
+                GitProxyPlan::OptimizedAdd {
+                    request,
+                    quiet,
+                    auto_setup_merge,
+                }
+            })
+        }
     }
 }
 
@@ -3195,7 +3231,7 @@ mod tests {
             arguments.extend(options.iter().map(OsString::from));
             let plan = plan_git_command(fixture.path(), &arguments)
                 .unwrap_or_else(|error| panic!("{options:?} was refused: {error}"));
-            let GitProxyPlan::OptimizedAdd { request, quiet } = plan else {
+            let GitProxyPlan::OptimizedAdd { request, quiet, .. } = plan else {
                 panic!("{options:?} was not optimized");
             };
             assert_eq!(request.mode, expected_mode, "{options:?}");
@@ -3463,6 +3499,66 @@ mod tests {
         let error = plan_git_command(fixture.path(), &arguments)
             .expect_err("invocation config must not be ignored");
         assert!(error.to_string().contains("invocation-level configuration"));
+    }
+
+    /// Worktrunk passes `-c branch.autoSetupMerge=simple` on every add.
+    #[test]
+    fn enabled_add_carries_the_invocations_branch_tracking_setting() {
+        let fixture = repository_fixture();
+        enable_repository(fixture.path()).expect("enable repository");
+        let plan = |options: &[&str]| {
+            let add = ["worktree", "add", "-b", "tracked", "../tracked-view"];
+            let arguments = options
+                .iter()
+                .chain(&add)
+                .map(OsString::from)
+                .collect::<Vec<_>>();
+            plan_git_command(fixture.path(), &arguments)
+        };
+
+        for (options, expected) in [
+            (&[][..], None),
+            (&["-c", "branch.autoSetupMerge=simple"][..], Some("simple")),
+            (&["-c", "BRANCH.autosetupmerge=false"], Some("false")),
+            (
+                &[
+                    "-c",
+                    "branch.autoSetupMerge=always",
+                    "-c",
+                    "branch.autosetupmerge=simple",
+                ],
+                Some("simple"),
+            ),
+        ] {
+            let Ok(GitProxyPlan::OptimizedAdd {
+                auto_setup_merge, ..
+            }) = plan(options)
+            else {
+                panic!("{options:?} was not optimized");
+            };
+            assert_eq!(
+                auto_setup_merge.as_deref(),
+                expected.map(OsStr::new),
+                "{options:?}"
+            );
+        }
+
+        for options in [
+            &["-c", "branch.autoSetupMerge"][..],
+            &["-c", "branch.autoSetupRebase=always"],
+            &[
+                "-c",
+                "branch.autoSetupMerge=simple",
+                "-c",
+                "core.autocrlf=true",
+            ],
+        ] {
+            let error = plan(options).expect_err("other invocation config must stay refused");
+            assert!(
+                error.to_string().contains("invocation-level configuration"),
+                "{options:?}: {error}"
+            );
+        }
     }
 
     /// `worktree add` is the only subcommand Riftri intercepts eagerly, so its
@@ -4534,6 +4630,7 @@ mod tests {
             git_directory: None,
             command_index: 0,
             global_options: super::GlobalOptionScope::Significant,
+            auto_setup_merge: None,
             invocation_aliases: vec![
                 ("inner".to_owned(), "worktree remove".into()),
                 ("outer".to_owned(), "inner --force".into()),
@@ -4589,6 +4686,7 @@ mod tests {
             git_directory: None,
             command_index: 0,
             global_options: super::GlobalOptionScope::Significant,
+            auto_setup_merge: None,
             invocation_aliases,
         };
         let arguments = [OsString::from("hop1"), OsString::from("view")];

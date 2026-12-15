@@ -47,6 +47,8 @@ Optimized:
 - any of these with `-q`/`--quiet`, `--no-quiet`, `--checkout`, or the explicit
   defaults `--no-lock`, `--no-force`, `--no-orphan` and `--no-guess-remote`,
   and short options bundled from `q`, `d` and `b`, such as `-qb task`
+- any of these after `git -c branch.autoSetupMerge=<value>`, which only decides
+  the new branch's upstream and applies as it does with plain Git
 
 Run by plain Git, unchanged:
 

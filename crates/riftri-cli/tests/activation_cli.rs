@@ -4284,6 +4284,61 @@ fn intercepted_add_sets_up_tracking_exactly_as_git_does() {
     }
 }
 
+/// `git -c branch.autoSetupMerge=<value> worktree add` has to leave the same
+/// upstream as plain Git. `simple` needs Git 2.37.
+#[cfg(target_os = "macos")]
+#[test]
+fn intercepted_add_honors_the_invocations_tracking_setting_as_git_does() {
+    let fixture = RepositoryFixture::new();
+    add_origin_with_feature_branch(&fixture);
+    assert!(
+        git(&fixture.repository, &["branch", "local-base"])
+            .status
+            .success()
+    );
+    assert!(riftri(&fixture.repository, &["enable"]).status.success());
+
+    for (setting, start, expected) in [
+        ("simple", "origin/feature", None),
+        ("false", "origin/feature", None),
+        ("true", "origin/feature", Some("origin/feature")),
+        ("always", "local-base", Some("local-base")),
+    ] {
+        let option = format!("branch.autoSetupMerge={setting}");
+        let add = |program: &mut Command, branch: &str| {
+            let destination = fixture.directory.path().join(branch);
+            let added = program
+                .args(["-c", &option, "worktree", "add", "-b", branch, "--"])
+                .arg(&destination)
+                .arg(start)
+                .current_dir(&fixture.repository)
+                .output()
+                .expect("run the add");
+            assert!(
+                added.status.success(),
+                "{branch}: {}",
+                String::from_utf8_lossy(&added.stderr)
+            );
+            (
+                upstream_of(&fixture.repository, branch),
+                String::from_utf8_lossy(&added.stderr).into_owned(),
+            )
+        };
+
+        let (plain, _) = add(&mut Command::new("git"), &format!("plain-{setting}"));
+        let (intercepted, stderr) = add(
+            Command::new(env!("CARGO_BIN_EXE_riftri")).args(["exec", "--", "git"]),
+            &format!("riftri-{setting}"),
+        );
+        assert!(
+            stderr.contains("Riftri created an optimized"),
+            "{setting} was not optimized: {stderr}"
+        );
+        assert_eq!(plain.as_deref(), expected, "plain Git with {setting}");
+        assert_eq!(intercepted, plain, "{setting}");
+    }
+}
+
 /// The explicit command mirrors Git's syntax, so it follows the same rule.
 #[cfg(target_os = "macos")]
 #[test]

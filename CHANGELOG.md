@@ -5,6 +5,13 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ## Unreleased
 
+### Fixed
+
+- `git -c branch.autoSetupMerge=<value> worktree add` is optimized in an enabled
+  repository instead of refused, and the new branch gets the upstream plain Git
+  would give it. Worktrunk passes `-c branch.autoSetupMerge=simple` on every
+  worktree it creates, so `wt switch --create` failed there.
+
 ## [0.7.2] - 2026-12-14
 
 ### Changed

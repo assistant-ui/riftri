@@ -600,6 +600,10 @@ tracking — `branch.autoSetupMerge`, `branch.autoSetupRebase`, and any other
 configuration Git applies. Passing the resolved commit instead meant
 `-b task <path> origin/main` succeeded with no upstream, silently unlike Git.
 
+An intercepted `git -c branch.autoSetupMerge=<value> worktree add` hands that one
+setting to the internal `git worktree add`, so it stays optimized. It cannot
+change what is checked out. Every other `-c` setting is still refused.
+
 The add still uses the revision resolved before mutation. If the start point
 moves in between, Git creates the branch at the moved commit; the operation
 owns that branch, so it is pinned back to the resolved commit with a
