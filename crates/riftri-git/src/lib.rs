@@ -2169,12 +2169,31 @@ impl Git {
         revision: &OsStr,
         head: WorktreeHead<'_>,
     ) -> Result<(), GitError> {
-        let mut arguments = vec![
+        self.add_worktree_no_checkout_with_tracking(repository, destination, revision, head, None)
+    }
+
+    /// [`Self::add_worktree_no_checkout`] with `branch.autoSetupMerge` set for
+    /// this one command.
+    pub fn add_worktree_no_checkout_with_tracking(
+        &self,
+        repository: &Path,
+        destination: &Path,
+        revision: &OsStr,
+        head: WorktreeHead<'_>,
+        auto_setup_merge: Option<&OsStr>,
+    ) -> Result<(), GitError> {
+        let mut arguments = Vec::new();
+        if let Some(value) = auto_setup_merge {
+            let mut setting = OsString::from("branch.autoSetupMerge=");
+            setting.push(value);
+            arguments.extend([OsString::from("-c"), setting]);
+        }
+        arguments.extend([
             OsString::from("worktree"),
             OsString::from("add"),
             OsString::from("--quiet"),
             OsString::from("--no-checkout"),
-        ];
+        ]);
         let revision = match head {
             WorktreeHead::NewBranch(branch) => {
                 arguments.push(OsString::from("-b"));

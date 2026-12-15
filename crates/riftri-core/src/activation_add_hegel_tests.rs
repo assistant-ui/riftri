@@ -150,7 +150,7 @@ fn optimized_adds_mean_what_git_means() {
             );
             return;
         }
-        let Ok(GitProxyPlan::OptimizedAdd { request, quiet }) = plan else {
+        let Ok(GitProxyPlan::OptimizedAdd { request, quiet, .. }) = plan else {
             panic!("{options:?} was not optimized: {plan:?}");
         };
 

@@ -715,8 +715,18 @@ pub fn add_worktree_with_metadata(
     request: AddWorktreeRequest,
     metadata: WorktreeMetadata,
 ) -> Result<AddWorktreeResult, WorktreeError> {
+    add_worktree_with_tracking(request, metadata, None)
+}
+
+/// [`add_worktree_with_metadata`], with the caller's `branch.autoSetupMerge`
+/// passed to the Git command that creates the branch.
+pub(crate) fn add_worktree_with_tracking(
+    request: AddWorktreeRequest,
+    metadata: WorktreeMetadata,
+    auto_setup_merge: Option<&OsStr>,
+) -> Result<AddWorktreeResult, WorktreeError> {
     validate_lifecycle_git_environment()?;
-    add_worktree_inner_with_metadata(request, metadata, None, true)
+    add_worktree_inner_with_metadata(request, metadata, auto_setup_merge, None, true)
 }
 
 /// Refuse a proposed new-worktree destination with exactly the refusals
@@ -4548,6 +4558,7 @@ fn prune_worktrees_resolved(
 fn add_worktree_inner_with_metadata(
     _request: AddWorktreeRequest,
     _metadata: WorktreeMetadata,
+    _auto_setup_merge: Option<&OsStr>,
     _fail_after: Option<AddWorktreePhase>,
     _rollback_on_error: bool,
 ) -> Result<AddWorktreeResult, WorktreeError> {
@@ -4569,6 +4580,7 @@ fn add_worktree_inner(
     add_worktree_inner_with_metadata(
         request,
         WorktreeMetadata::new(),
+        None,
         fail_after,
         rollback_on_error,
     )
@@ -4628,6 +4640,7 @@ fn refuse_checked_out_branch(
 fn add_worktree_inner_with_metadata(
     request: AddWorktreeRequest,
     metadata: WorktreeMetadata,
+    auto_setup_merge: Option<&OsStr>,
     fail_after: Option<AddWorktreePhase>,
     rollback_on_error: bool,
 ) -> Result<AddWorktreeResult, WorktreeError> {
@@ -5005,6 +5018,7 @@ fn add_worktree_inner_with_metadata(
                 &resolved.commit,
                 &request.revision,
                 &request.mode,
+                auto_setup_merge,
                 &resolved.tree,
                 &compatibility.checkout_config,
                 &compatibility.lfs_objects,
@@ -5105,6 +5119,7 @@ fn perform_add(
     commit: &ObjectId,
     start_point: &OsStr,
     mode: &WorktreeMode,
+    auto_setup_merge: Option<&OsStr>,
     tree: &ObjectId,
     checkout_config: &[(String, Vec<u8>)],
     lfs_objects: &[GitLfsObject],
@@ -5126,7 +5141,13 @@ fn perform_add(
         WorktreeMode::NewBranch(_) => start_point,
         WorktreeMode::ExistingBranch(_) | WorktreeMode::Detached => OsStr::new(commit.as_str()),
     };
-    git.add_worktree_no_checkout(repository, destination, revision, head)?;
+    git.add_worktree_no_checkout_with_tracking(
+        repository,
+        destination,
+        revision,
+        head,
+        auto_setup_merge,
+    )?;
     advance(
         store,
         journal,
@@ -25175,8 +25196,14 @@ mod tests {
         };
 
         let labels = crate::WorktreeMetadata::parse_entries(["agent=codex"]).unwrap();
-        super::add_worktree_inner_with_metadata(request("first", "first"), labels, None, true)
-            .expect("add");
+        super::add_worktree_inner_with_metadata(
+            request("first", "first"),
+            labels,
+            None,
+            None,
+            true,
+        )
+        .expect("add");
         move_worktree_inner(
             MoveWorktreeRequest {
                 repository: repository.clone(),
