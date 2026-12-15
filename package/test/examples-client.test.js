@@ -190,29 +190,56 @@ test("fallback-detection and isOptimizable follow destination readiness", async 
   const activation = { kind: "repository-activation", explanation: "interception is disabled" };
   doctor("needs-activation", [activation]);
   assert.equal(await isOptimizable(repository, destination, { bin }), true);
-  const receipt = {
-    schemaVersion: 1,
-    outcome: "failed",
-    category: "policy",
-    cleanup: "not-needed",
-    code: "unsupported",
+  const refuseAdd = (code) => {
+    const receipt = {
+      schemaVersion: 1,
+      outcome: "failed",
+      category: "policy",
+      cleanup: "not-needed",
+      code,
+    };
+    fs.writeFileSync(
+      path.join(repository, "worktree"),
+      `console.error(JSON.stringify(${JSON.stringify(receipt)})); process.exitCode = 3;`,
+    );
   };
-  fs.writeFileSync(
-    path.join(repository, "worktree"),
-    `console.error(JSON.stringify(${JSON.stringify(receipt)})); process.exitCode = 3;`,
-  );
+  refuseAdd("unsupported-checkout");
   const refused = runExample();
   assert.equal(refused.status, 0, refused.stderr);
-  assert.match(refused.stdout, /riftri refused \(unsupported\), falling back to git/);
+  assert.match(refused.stdout, /riftri refused \(unsupported-checkout\), falling back to git/);
+  assert.match(refused.stdout, /created with plain git/);
   assert.equal(git("-C", destination, "branch", "--show-current"), "agent/detected");
   assert.equal(
     git("-C", destination, "rev-parse", "HEAD"),
     git("-C", repository, "rev-parse", "HEAD"),
   );
 
+  const assertGitFailure = (result) => {
+    const plainGit = spawnSync("git", ["worktree", "add", destination, "-b", "agent/detected"], {
+      cwd: repository,
+      env,
+      encoding: "utf8",
+    });
+    assert.ifError(plainGit.error);
+    assert.ok(plainGit.status > 0, "the plain Git add must fail");
+    assert.equal(result.status, plainGit.status, result.stderr);
+    assert.doesNotMatch(result.stdout, /created with plain git/);
+  };
   doctor("blocked", [activation, { kind: "destination", explanation: "destination is occupied" }]);
   assert.equal(await isOptimizable(repository, destination, { bin }), false);
-  assert.match(runExample().stdout, /backend: git \(destination is occupied\)/);
+  const blocked = runExample();
+  assert.match(blocked.stdout, /backend: git \(destination is occupied\)/);
+  assertGitFailure(blocked);
+
+  git("-C", repository, "worktree", "remove", destination);
+  doctor("needs-activation", [activation]);
+  refuseAdd("branch-already-exists");
+  const existingBranch = runExample();
+  assert.match(
+    existingBranch.stdout,
+    /riftri refused \(branch-already-exists\), falling back to git/,
+  );
+  assertGitFailure(existingBranch);
 });
 
 test("the example client matches the package client's error contract", async () => {

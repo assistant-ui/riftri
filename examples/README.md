@@ -7,10 +7,9 @@ dependencies and no build step — clone the repository and run them directly.
 $ node examples/basic-runner/run.mjs /path/to/your/repository
 ```
 
-Every example takes a repository path as its first argument, creates its
-worktrees beside it, and cleans up after itself. They need `riftri` on `PATH`
-and a destination on a supported filesystem — except `fallback-detection`,
-which is the one that handles not having either.
+Every example takes a repository path as its first argument and creates its
+worktrees beside it. All except `fallback-detection` need `riftri` on `PATH`
+and a destination on a supported filesystem.
 
 | Example | The idea |
 | --- | --- |
@@ -34,7 +33,10 @@ worktree: that is the base sharing.
 **fallback-detection** uses `riftri worktree add` when `doctor` reports
 `ready` or `needs-activation`. If the destination is `blocked`, the volume
 lacks a copy-on-write backend, or Riftri is unavailable, the runner tries
-plain `git worktree add`. The example never enables the repository.
+plain `git worktree add`. It also tries plain Git after a policy refusal
+and returns Git's exit code on either fallback path. The example never
+enables the repository. A successful run leaves the `../task-detected`
+worktree and the `agent/detected` branch. Remove both before rerunning.
 
 **parallel-tasks** runs five concurrent adds by default. If the immutable base
 is missing, one add materializes it and the other four reuse it. If the base is

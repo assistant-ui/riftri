@@ -43,35 +43,23 @@ async function main() {
   const choice = await chooseBackend();
   console.log(`backend: ${choice.use} (${choice.why})`);
 
-  if (choice.use === "git") {
-    // The fallback is an ordinary worktree: more disk, same semantics.
-    const code = await run("git", ["worktree", "add", destination, "-b", branch], {
-      cwd: repository,
-    });
-    console.log(code === 0 ? "created with plain git" : `git failed: ${code}`);
-    return;
+  const args = ["worktree", "add", destination, "-b", branch];
+  if (choice.use === "riftri") {
+    try {
+      const created = await riftri(args, { cwd: repository });
+      console.log(`created with riftri: backend=${created.backend}`);
+      return;
+    } catch (error) {
+      if (!error.isPolicyRefusal) throw error;
+      // Riftri can refuse non-cone sparse checkout, submodules, custom filters,
+      // or an existing branch. It changed nothing, so Git can try the same add.
+      console.log(`riftri refused (${error.receipt?.code}), falling back to git`);
+    }
   }
 
-  try {
-    const created = await riftri(
-      ["worktree", "add", destination, "-b", branch],
-      { cwd: repository },
-    );
-    console.log(`created with riftri: backend=${created.backend}`);
-  } catch (error) {
-    // A refusal at this point means this specific checkout cannot be
-    // reproduced exactly — sparse checkout, submodules, custom filters. The
-    // request changed nothing, so plain Git is a well-defined fallback.
-    if (error.isPolicyRefusal) {
-      console.log(`riftri refused (${error.receipt?.code}), falling back to git`);
-      await run("git", ["worktree", "add", destination, "-b", branch], {
-        cwd: repository,
-      });
-      console.log("created with plain git");
-      return;
-    }
-    throw error;
-  }
+  const code = await run("git", args, { cwd: repository });
+  process.exitCode = code;
+  console.log(code === 0 ? "created with plain git" : `git failed: ${code}`);
 }
 
 main().catch((error) => {
