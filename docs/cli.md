@@ -63,6 +63,14 @@ A policy refusal means nothing was changed; consult
 [decisions.md](decisions.md) for the forms Riftri refuses and `RIFTRI_BYPASS=1`
 to run one such command through ordinary Git instead.
 
+One exception shares these codes. When `worktree add` creates the worktree but
+the repository's `post-checkout` hook fails, Riftri keeps the worktree, as Git
+does, and exits with the hook's own code, which can be `1`, `2`, or `3`. The
+report still goes to stdout (`post_checkout.exit_code` under `--json`) and
+nothing is written to stderr. Treat exit `3` as a safe refusal only when
+`--json-errors` produced a policy receipt with `cleanup` `not-needed`; see
+[custom-harness.md](custom-harness.md#reading-results).
+
 ## Terminal interface
 
 Available starting with v0.3.2. Riftri uses Ratatui for guided setup and
@@ -676,10 +684,21 @@ Git's reason, and the worktree stays usable.
 
 ### `riftri worktree compact [OPTIONS] <PATH>`
 
-Replace a pristine managed worktree with a fresh native COW view, returning
-its storage cost to that of a new view. The worktree must be clean. A difference Git does not report, such as a modified file marked
-`assume-unchanged` or `skip-worktree`, is caught before anything is swapped:
-the compaction is cancelled and the worktree is left exactly as it was.
+Replace a pristine managed worktree with a fresh native COW view to reclaim
+private storage. Riftri rebuilds at the worktree's current `HEAD`, so commits
+made since the add are fine. The checkout must match the exact Git tree for
+its selection, with no tracked changes, untracked files, ignored files, or
+extra empty directories.
+
+Compaction also refuses OverlayFS views, entries with setuid, setgid, or sticky
+bits, macOS ACLs, Windows alternate data streams, non-cone [sparse checkouts](sparse-checkout.md)
+or sparse selections changed since the add, and views that have changed
+backend or no longer share a volume with their state directory.
+
+Before the swap, Riftri compares the worktree with the fresh view. A difference
+in Unix extended attributes or in a file marked `assume-unchanged` or `skip-worktree`
+cancels compaction. On any of these refusals, Riftri exits with code 3 and
+leaves the worktree as it was.
 
 ### `riftri worktree prune`
 

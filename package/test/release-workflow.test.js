@@ -14,6 +14,7 @@ const {
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
+const { parse } = require("yaml");
 
 function jobSource(workflow, name) {
   const start = workflow.indexOf(`  ${name}:\n`);
@@ -87,20 +88,37 @@ test("an unsigned or lightweight release tag stops the release", async () => {
     "a rehearsal has no tag, so the step must be push-only",
   );
 
-  // The gate is worthless if the jobs that publish can reach main without it.
-  for (const dependent of ["build", "stage", "publish", "github-release"]) {
-    const source = jobSource(workflow, dependent);
-    assert.match(
-      source,
-      /needs: /,
-      `${dependent} must depend on something that leads back to verify-tag`,
-    );
+  const { jobs } = parse(workflow);
+  for (const [job, prerequisite] of Object.entries({
+    "supply-chain": "verify-tag",
+    build: "supply-chain",
+    stage: "build",
+    publish: "stage",
+    "github-release": "stage",
+  })) {
+    assert.equal(jobs[job]?.needs, prerequisite, `${job} must wait for ${prerequisite}`);
   }
-  assert.match(
-    jobSource(workflow, "build"),
-    /needs: verify-tag/,
-    "build must wait for the signature check, or an unsigned tag burns eight builds first",
+});
+
+test("release tags and rehearsals must pass the locked dependency audit before building", async () => {
+  const workflow = parse(await releaseWorkflow());
+  assert.ok(workflow.on.push.tags.length > 0);
+  assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));
+
+  const audit = workflow.jobs["supply-chain"];
+  assert.ok(audit, "missing supply-chain job");
+  assert.deepEqual(audit.permissions ?? workflow.permissions, { contents: "read" });
+  const check = audit.steps.find((step) =>
+    step.uses?.startsWith("EmbarkStudios/cargo-deny-action@"),
   );
+  assert.ok(check, "missing cargo-deny action");
+  assert.equal(check.with?.arguments, "--all-features --locked");
+  assert.equal(check.with?.command ?? "check", "check");
+  assert.equal(check.with?.["command-arguments"] ?? "", "");
+  for (const gate of [audit, check, workflow.jobs.build]) {
+    assert.equal(gate.if, undefined, "the audit must gate both release triggers");
+    assert.equal(gate["continue-on-error"] ?? false, false);
+  }
 });
 
 test("the signature gate cannot be skipped into a green release", async () => {

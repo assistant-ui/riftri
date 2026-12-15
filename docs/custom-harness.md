@@ -143,9 +143,11 @@ can fix them:
 - `destination-exists` — the destination is occupied. Existing empty real
   directories remain accepted for adds; files, nonempty directories, and
   symbolic links are not overwritten.
-- `bare-repository` — enabling Git interception (`riftri enable`) ran in a
-  bare repository. Worktree lifecycle commands, `status`, `gc`, and `repair`
-  all work in one;
+- `bare-repository` — to change Git interception, run `riftri enable` or
+  `riftri disable` from a linked worktree. Worktree lifecycle commands,
+  `worktree list`, `status`, `history`, `gc`, and `repair` work from the
+  bare Git directory.
+  See [D042](decisions.md#d042-bare-repositories-are-managed-like-any-other).
 - `invalid-state-directory` — a `--state-dir`, or a path inside it, is a
   regular file or a symbolic link. Riftri never follows a link for its own
   state; point `--state-dir` at a directory, or at a path that does not exist

@@ -5,8 +5,56 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ## Unreleased
 
+### Fixed
+
+- `git -c branch.autoSetupMerge=<value> worktree add` is optimized in an enabled
+  repository instead of refused, and the new branch gets the upstream plain Git
+  would give it. Worktrunk passes `-c branch.autoSetupMerge=simple` on every
+  worktree it creates, so `wt switch --create` failed there.
+
+## [0.7.2] - 2026-12-14
+
 ### Changed
 
+- On macOS, the directory flushes an add makes before a journal write on the
+  same volume (the state layout, the journal directory, the base bucket and
+  the destination parent) are `F_BARRIERFSYNC` instead of `F_FULLFSYNC`. The
+  directories are still flushed, and the next journal write's full flush makes
+  them durable before anything depends on them. A warm add now makes 7 full
+  flushes and 11 barriers instead of 11 and 7, and a removal 6 and 5 instead
+  of 7 and 4. A directory on another device than the journal still gets a
+  full flush. Linux and Windows are unchanged.
+- `riftri worktree add` looks up a `-b` or existing branch with `show-ref`
+  at the same time as its other read-only Git queries instead of before
+  them. Under the worktree-metadata lock, a `-b` add's `worktree list` and
+  `show-ref` rechecks also run at the same time, so the lock is held one Git
+  launch shorter. It spawns the same Git processes, and refusals and errors
+  still come in the same order, but an add naming an existing `-b` branch or
+  a missing branch now also runs the other read-only queries. In `GIT_TRACE2_EVENT` traces of cached adds on a
+  local Mac, the fewest serial Git launch stages before `git worktree add`
+  fell from 8 to 6 for `-b`, from 7 to 6 for an existing branch, and stayed
+  at 6 for a detached add. Timings on that run were too noisy to report: the
+  machine was running another test suite, and the A/A control differed by
+  up to 17%.
+- `riftri worktree add` starts its four independent read-only Git queries
+  (`worktree list`, `config`, `--version` and `ls-tree -r`) at the same time,
+  and runs the two `check-attr` queries for a tree with `.gitattributes` at
+  the same time. It still spawns the same Git processes, and refusals and
+  errors still come in the same order, but a refused add now also runs the
+  other read-only queries. Over ten interleaved pairs of cached adds on a
+  local Mac, the median time from the first Git start to `git worktree add`
+  fell from 205 ms to 159 ms on a 1,024-file fixture and from 363 ms to
+  295 ms on assistant-ui. There was no A/A control and no hosted-runner run.
+- `riftri worktree list` (and `--all-states`) measures only the live views
+  and no longer walks immutable bases, whose sizes it never printed. Planning
+  a `git worktree prune` through the shim reads only journal counts and
+  diagnostics, and walks no tree at all. `riftri status` still measures
+  everything. Lists are byte-identical, with one exception: a retained base
+  that cannot be read still fails `status`, but no longer fails `worktree
+  list` or prune planning. With 5,000 tracked files, 10 retained bases and
+  one live view, the `worktree list --json` median fell from 109 ms to 51 ms
+  and from 85 ms to 50 ms in two runs of six interleaved pairs. An A/A
+  control on the same machine differed by 7%.
 - `riftri status` and `riftri worktree list` walk views and immutable bases
   in one pool of up to four workers, so a base walk overlaps the view walks
   instead of starting after them. Reports and the first reported error are
@@ -45,6 +93,26 @@ for its Rust CLI and npm distribution packages as one synchronized release.
 
 ### Fixed
 
+- With activation enabled, `git worktree remove` and `git worktree move` read
+  `--end-of-options` like `--`, as Git does, and treat a lone `-` as a path.
+  Before, `git worktree remove --end-of-options -scratch` on a managed view
+  named `-scratch` skipped both the journaled removal and the managed-path
+  guard, so real Git deleted the view outside the removal journal.
+- The Node API's `ManagedWorktree` type now declares `repository_native_hex`,
+  `branch_hex`, `locked_reason_hex`, `prunable_reason_hex` and
+  `base_path_native_hex`, which `worktree.list()` always returned. A
+  TypeScript object literal typed as a list report no longer fails to compile
+  on those keys.
+- Repository configuration reads fail closed when Git skips a `config` file
+  it cannot open. On Windows another process replacing `.git/config` makes
+  Git warn, drop the file and still answer from the rest, so `riftri.enabled`
+  could read as unset and the shim passed `git worktree remove --force` on a
+  managed view straight to Git, and local checkout settings such as
+  `core.autocrlf` could be lost. Riftri now retries such a read once and then
+  refuses it.
+- `riftri shell hook powershell` and `riftri shell deactivate powershell`
+  handle paths such as `C:\Users\O’Brien` even when PowerShell reads their
+  output using a legacy code page.
 - `core.sparseCheckout` and `core.sparseCheckoutCone` are now read with Git's
   boolean rules, so `yes`, `on`, `1`, and a bare key are on and `no`, `off`,
   `0`, and an empty value are off. Before, only the literal `true` turned
@@ -73,17 +141,29 @@ for its Rust CLI and npm distribution packages as one synchronized release.
   which blocked any repository tracking `.m`, `.mm`, or `.swift` files.
 - Conditional Git includes can configure commands for the `pre-push` and
   `prepare-commit-msg` events without blocking an optimized add.
-- Optimized adds now refuse configured `post-checkout`, `post-index-change`,
-  and `reference-transaction` hooks to preserve Git's invocation behavior.
+- Optimized adds now refuse a `hook.<name>.event` setting that registers a
+  `post-checkout`, `post-index-change`, or `reference-transaction` hook, and a
+  `core.hooksPath` Riftri cannot read as a path, because Riftri cannot
+  reproduce how Git invokes them; use `RIFTRI_BYPASS=1 git worktree add`. An
+  executable `post-checkout` script in the hooks directory or
+  `core.hooksPath`, including husky's and Git LFS's, still runs after the add
+  as before.
   The cleanliness check in `riftri doctor` also avoids firing `post-index-change`.
 - When Git exits unsuccessfully before answering a blob request, Riftri
   reports its exit status and diagnostic.
+- Two `riftri worktree add` runs racing for one branch now get the same
+  `branch-checked-out` or `branch-already-exists` policy refusal as a single
+  add (exit 3, `cleanup: not-needed`, nothing journaled), instead of an
+  operational `git-failed` with unknown cleanup (#425).
 
 ### Documentation
 
 - The CLI reference documents `riftri worktree inspect`, including batch
   ownership errors and OverlayFS readiness after repair. It also clarifies
   state-directory selection and lists `history` among the JSON reports.
+- The harness guide explains where to run `riftri enable` and `riftri disable`
+  for a bare repository. Both Node guides point to `error.receipt.nextCommand`
+  for the follow-up command after freeing disk space.
 
 ## [0.7.1] - 2026-11-25
 

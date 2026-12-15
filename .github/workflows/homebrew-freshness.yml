@@ -58,6 +58,7 @@ jobs:
           # the pre-release one. The question is always whether main tracks the
           # latest release.
           ref: main
+          persist-credentials: false
 
       - name: Compare the checked-in formula against the latest release
         id: compare

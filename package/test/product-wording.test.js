@@ -6,6 +6,39 @@ const { test } = require("node:test");
 const root = path.resolve(__dirname, "../..");
 const read = (file) => fs.readFileSync(path.join(root, file), "utf8");
 
+test("the harness guide directs bare-repository activation to a linked worktree", () => {
+  const bullet = read("docs/custom-harness.md").split("\n- ")
+    .find((entry) => entry.startsWith("`bare-repository`"));
+  assert.ok(bullet, "missing bare-repository entry");
+  for (const command of ["riftri enable", "riftri disable"]) {
+    assert.ok(bullet.includes(command), command);
+  }
+  assert.match(bullet, /linked\s+worktree/i);
+});
+
+test("both Node guides read the recovery command from the error receipt", () => {
+  for (const file of ["docs/node-api.md", "website/content/guides/node-api.md"]) {
+    assert.match(read(file), /\berror\.receipt\.nextCommand\b/, file);
+  }
+});
+
+test("both troubleshooting guides show an explicit add with state on the destination volume", () => {
+  for (const file of ["docs/troubleshooting.md", "website/content/guides/troubleshooting.md"]) {
+    assert.match(read(file), /\briftri worktree add [^\n`]*--state-dir \S+/, file);
+  }
+});
+
+test("compaction guidance covers entries a clean Git status can hide", () => {
+  const compact = read("docs/cli.md").split("### `riftri worktree compact [OPTIONS] <PATH>`")[1]
+    .split("\n### ")[0];
+  assert.match(compact, /ignored\s+files/i);
+  assert.match(compact, /empty\s+directories/i);
+
+  const advice = read("docs/build-caches.md").split("\n- ")
+    .find((bullet) => bullet.includes("riftri worktree compact"));
+  assert.match(advice, /`git status --ignored`/);
+});
+
 test("current product copy describes capabilities without blanket maturity labels", () => {
   // Historical changelog entries keep the wording used by those releases.
   for (const file of [
@@ -58,4 +91,20 @@ test("checkout refusal lists name only non-cone sparse checkout", () => {
   assert.doesNotMatch(prose("docs/custom-harness.md"), /conditional config includes —/);
   assert.match(read("docs/custom-harness.md"),
     /\(troubleshooting\.md#conditional-git-configuration-is-rejected\)/);
+});
+
+test("the checkout hook refusal names hook.<name>.event and keeps hook scripts running", () => {
+  // Riftri runs an ordinary post-checkout script itself; only a
+  // hook.<name>.event registration for these events blocks an optimized add.
+  // The entry shipped in 0.7.2, so read that release's section rather than
+  // Unreleased, which every release empties.
+  const released = read("CHANGELOG.md").split(/\n## /).find((section) => section.startsWith("[0.7.2] "));
+  assert.ok(released, "missing 0.7.2 section");
+  const architecture = read("docs/architecture.md");
+  for (const [file, text] of [["CHANGELOG.md", released], ["docs/architecture.md", architecture]]) {
+    const flat = text.replace(/\s+/g, " ");
+    assert.doesNotMatch(flat, /refuses? configured (`post-checkout`|hooks)/, file);
+    assert.match(flat, /refuses? a `hook\.<name>\.event` (setting|registration)/, file);
+  }
+  assert.match(released.replace(/\s+/g, " "), /`post-checkout` script .* still runs after the add/);
 });

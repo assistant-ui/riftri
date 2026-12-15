@@ -667,44 +667,39 @@ fn doctor_accepts_missing_destination_parents_without_creating_them() {
 #[test]
 fn intercepted_add_in_a_repository_without_commits_behaves_like_git() {
     let directory = writable_tempdir().expect("fixture directory");
-    let repository = directory.path().join("repository");
-    fs::create_dir(&repository).expect("create repository");
-    assert!(git(&repository, &["init", "--quiet"]).status.success());
-    assert!(riftri(&repository, &["enable"]).status.success());
+    let plain_repo = directory.path().join("plain/repository");
+    let enabled_repo = directory.path().join("enabled/repository");
+    for repo in [&plain_repo, &enabled_repo] {
+        fs::create_dir_all(repo).expect("create repository");
+        assert!(git(repo, &["init", "--quiet"]).status.success());
+    }
+    assert!(riftri(&enabled_repo, &["enable"]).status.success());
 
-    let plain = git(
-        &repository,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "plain-task",
-            directory.path().join("plain").to_str().unwrap(),
-        ],
-    );
+    let destination = "../view";
+    let arguments = ["worktree", "add", "-b", "task", destination];
+    let plain = git(&plain_repo, &arguments);
     let intercepted = Command::new(env!("CARGO_BIN_EXE_riftri"))
-        .args(["exec", "--", "git", "worktree", "add", "-b", "task"])
-        .arg(directory.path().join("intercepted"))
-        .current_dir(&repository)
+        .args(["exec", "--", "git"])
+        .args(arguments)
+        .current_dir(&enabled_repo)
         .output()
         .expect("intercepted add");
 
     assert_eq!(
-        intercepted.status.success(),
-        plain.status.success(),
+        intercepted.status.code(),
+        plain.status.code(),
         "plain Git: {}\nintercepted: {}",
         String::from_utf8_lossy(&plain.stderr),
         String::from_utf8_lossy(&intercepted.stderr)
     );
     if plain.status.success() {
-        let head = git(
-            &directory.path().join("intercepted"),
-            &["symbolic-ref", "HEAD"],
-        );
+        let head = git(&enabled_repo.join(destination), &["symbolic-ref", "HEAD"]);
         assert_eq!(
             String::from_utf8_lossy(&head.stdout).trim(),
             "refs/heads/task"
         );
+    } else {
+        assert_eq!(intercepted.stderr, plain.stderr);
     }
 }
 
@@ -1635,64 +1630,183 @@ fn shell_hook_leaves_disabled_repository_adds_with_real_git() {
 #[cfg(target_os = "windows")]
 #[test]
 fn powershell_hook_is_session_scoped_idempotent_and_reversible() {
+    use std::os::windows::process::CommandExt;
+
+    // Changing the output code page affects every process sharing the console.
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+
     let fixture = RepositoryFixture::new();
-    let cache = Path::new("cache with ' quote");
+    let cache = Path::new("cache with '‘’‚‛ and 🌱");
     assert!(riftri(&fixture.repository, &["enable"]).status.success());
     let script = r#"
+$ErrorActionPreference = 'Stop'
+$encoding = [Text.Encoding]::GetEncoding([int]$env:RIFTRI_TEST_CODE_PAGE)
+[Console]::OutputEncoding = $encoding
 $hook = (& $env:RIFTRI_TEST_BIN shell hook powershell) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Invoke-Expression $hook
 Invoke-Expression $hook
 $shimDirectory = Join-Path $env:RIFTRI_CACHE_DIR 'shims\v1'
 $shimDirectory = (Resolve-Path $shimDirectory).Path
+if (-not $shimDirectory.Equals(($env:PATH -split ';')[0])) { exit 46 }
 $shim = Join-Path $shimDirectory 'git.exe'
 $matches = @($env:PATH -split ';' | Where-Object { $_ -eq $shimDirectory }).Count
 if ($matches -ne 1) { exit 41 }
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Write-Output "shim=$((Get-Command git -CommandType Application).Source)"
 & powershell.exe -NoLogo -NoProfile -NonInteractive -Command 'git --version; exit $LASTEXITCODE'
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Set-Location $env:RIFTRI_TEST_REPOSITORY
 & $env:RIFTRI_TEST_BIN shell status $env:RIFTRI_TEST_REPOSITORY
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+[Console]::OutputEncoding = $encoding
 $deactivate = (& $env:RIFTRI_TEST_BIN shell deactivate powershell) -join [Environment]::NewLine
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Invoke-Expression $deactivate
+if (($env:PATH -split ';') -contains $shimDirectory) { exit 47 }
 if (Test-Path Env:RIFTRI_SHIM_ACTIVE) { exit 42 }
 if (Test-Path Env:RIFTRI_REAL_GIT) { exit 43 }
 if (Test-Path Env:RIFTRI_SHELL_SHIM_DIR) { exit 45 }
 if ((Get-Command git -CommandType Application).Source -eq $shim) { exit 44 }
 Write-Output 'deactivated=true'
 "#;
-    let output = fresh_shell_command("powershell.exe")
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            script,
-        ])
-        .current_dir(fixture.directory.path())
-        .env("RIFTRI_TEST_BIN", env!("CARGO_BIN_EXE_riftri"))
-        .env("RIFTRI_TEST_REPOSITORY", &fixture.repository)
-        .env("RIFTRI_CACHE_DIR", cache)
-        .output()
-        .expect("activate, inspect, and deactivate PowerShell hook");
+    for code_page in ["65001", "437"] {
+        let output = fresh_shell_command("powershell.exe")
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ])
+            .current_dir(fixture.directory.path())
+            .env("RIFTRI_TEST_BIN", env!("CARGO_BIN_EXE_riftri"))
+            .env("RIFTRI_TEST_REPOSITORY", &fixture.repository)
+            .env("RIFTRI_CACHE_DIR", cache)
+            .env("RIFTRI_TEST_CODE_PAGE", code_page)
+            .output()
+            .expect("activate, inspect, and deactivate PowerShell hook");
 
+        assert!(
+            output.status.success(),
+            "PowerShell lifecycle with code page {code_page} failed with {:?}: {}\n{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8 PowerShell output");
+        assert!(stdout.contains("shim="));
+        assert!(stdout.contains("shims\\v1\\git.exe"));
+        assert!(stdout.contains("git version "));
+        assert!(stdout.contains("Shell interception: active"));
+        assert!(stdout.contains("Repository optimization: enabled"));
+        assert!(stdout.contains("Effective optimized interception: active"));
+        assert!(stdout.contains("deactivated=true"));
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn powershell_hook_keeps_an_identical_shim_and_replaces_a_different_one() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::time::{Duration, SystemTime};
+
+    let fixture = RepositoryFixture::new();
+    let cache = tempfile::tempdir().expect("PowerShell hook cache");
+    let binary = fs::read(env!("CARGO_BIN_EXE_riftri")).expect("read Riftri binary");
+    let shim = cache.path().join("shims").join("v1").join("git.exe");
+    let evaluate_hook = || {
+        let output = fresh_shell_command(env!("CARGO_BIN_EXE_riftri"))
+            .args(["shell", "hook", "powershell"])
+            .current_dir(fixture.directory.path())
+            .env("RIFTRI_CACHE_DIR", cache.path())
+            .output()
+            .expect("run PowerShell hook");
+        assert!(
+            output.status.success(),
+            "PowerShell hook failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("UTF-8 PowerShell hook")
+    };
+
+    let hook = evaluate_hook();
+    assert_eq!(fs::read(&shim).expect("read installed shim"), binary);
+
+    // A rewrite would replace the shim with a freshly written file, so a
+    // sentinel modification time survives only when the hook leaves it alone.
+    let sentinel = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let set_sentinel = || {
+        fs::File::options()
+            .write(true)
+            .open(&shim)
+            .expect("open shim for timestamp")
+            .set_modified(sentinel)
+            .expect("set shim sentinel timestamp");
+    };
+    let modified = || {
+        fs::metadata(&shim)
+            .expect("inspect shim")
+            .modified()
+            .expect("shim modification time")
+    };
+    set_sentinel();
+    evaluate_hook();
+    assert_eq!(modified(), sentinel, "identical shim was rewritten");
+    assert_eq!(fs::read(&shim).expect("read kept shim"), binary);
+
+    let mut same_length = binary.clone();
+    *same_length.last_mut().expect("nonempty binary") ^= 1;
+    fs::write(&shim, &same_length).expect("write same-length foreign shim");
+    evaluate_hook();
+    assert_eq!(fs::read(&shim).expect("read replaced shim"), binary);
+
+    fs::write(&shim, b"not riftri").expect("write short foreign shim");
+    evaluate_hook();
+    assert_eq!(fs::read(&shim).expect("read replaced shim"), binary);
+
+    // Another session may still be running the shim when a new one starts.
+    let real_git = hook
+        .lines()
+        .find_map(|line| line.strip_prefix("$env:RIFTRI_REAL_GIT = '"))
+        .and_then(|value| value.strip_suffix('\''))
+        .map(|value| value.replace("''", "'"))
+        .expect("hook records the real Git");
+    // Windows refuses write opens of a running image, so stamp it first.
+    set_sentinel();
+    let mut running = fresh_shell_command(&shim)
+        .args(["cat-file", "--batch-check"])
+        .current_dir(&fixture.repository)
+        .env("RIFTRI_SHIM_ACTIVE", "1")
+        .env("RIFTRI_REAL_GIT", &real_git)
+        .env(
+            "RIFTRI_SHELL_SHIM_DIR",
+            shim.parent().expect("shim directory"),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start shim");
+    let mut stdin = running.stdin.take().expect("shim stdin");
+    let mut stdout = BufReader::new(running.stdout.take().expect("shim stdout"));
+    writeln!(stdin, "HEAD").expect("send cat-file request");
+    stdin.flush().expect("flush cat-file request");
+    let mut response = String::new();
+    stdout
+        .read_line(&mut response)
+        .expect("read cat-file response");
     assert!(
-        output.status.success(),
-        "PowerShell lifecycle failed with {:?}: {}\n{}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        response.contains(" commit "),
+        "unexpected response: {response}"
     );
-    let stdout = String::from_utf8(output.stdout).expect("UTF-8 PowerShell output");
-    assert!(stdout.contains("shim="));
-    assert!(stdout.contains("shims\\v1\\git.exe"));
-    assert!(stdout.contains("git version "));
-    assert!(stdout.contains("Shell interception: active"));
-    assert!(stdout.contains("Repository optimization: enabled"));
-    assert!(stdout.contains("Effective optimized interception: active"));
-    assert!(stdout.contains("deactivated=true"));
+
+    evaluate_hook();
+    assert_eq!(modified(), sentinel, "running identical shim was rewritten");
+
+    drop(stdin);
+    assert!(running.wait().expect("wait for shim").success());
 }
 
 #[test]
@@ -1711,6 +1825,99 @@ fn enabled_unsupported_add_fails_without_falling_back() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("requires an existing local branch"));
     assert!(!destination.exists());
+    assert!(!fixture.repository.join(".git/riftri").exists());
+}
+
+/// The example command in every row of the refused-forms table in
+/// `docs/global-activation.md`, split on whitespace.
+fn documented_refused_adds() -> Vec<Vec<String>> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("docs/global-activation.md");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let table = text
+        .lines()
+        .skip_while(|line| !line.starts_with("| Refused form |"))
+        .skip(2)
+        .take_while(|line| line.starts_with('|'));
+    table
+        .map(|row| {
+            let example = row
+                .split('|')
+                .nth(2)
+                .unwrap_or_else(|| panic!("row has no example column: {row}"))
+                .trim();
+            let command = example
+                .strip_prefix('`')
+                .and_then(|example| example.strip_suffix('`'))
+                .unwrap_or_else(|| panic!("example is not one backticked command: {row}"));
+            command.split_whitespace().map(str::to_owned).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn documented_refused_worktree_add_forms_are_refused_by_the_shim() {
+    let commands = documented_refused_adds();
+    // Deleting a row must fail this test rather than shrink what it checks.
+    assert!(
+        commands.len() >= 18,
+        "expected at least 18 refused rows, found {}",
+        commands.len()
+    );
+
+    let fixture = RepositoryFixture::new();
+    fs::write(fixture.repository.join("tracked.txt"), "second\n").expect("edit tracked file");
+    for arguments in [
+        &["commit", "--quiet", "-am", "second"][..],
+        &["tag", "v1"][..],
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"][..],
+    ] {
+        assert!(git(&fixture.repository, arguments).status.success());
+    }
+    assert!(riftri(&fixture.repository, &["enable"]).status.success());
+    let destination = fixture.repository.join("view");
+
+    for command in &commands {
+        assert_eq!(
+            command.first().map(String::as_str),
+            Some("git"),
+            "example must be a git command: {command:?}"
+        );
+        assert!(
+            command.iter().any(|word| word == "view"),
+            "example must create `view`: {command:?}"
+        );
+        let output = fresh_shell_command(env!("CARGO_BIN_EXE_riftri"))
+            .arg("exec")
+            .arg("--")
+            .args(command)
+            .current_dir(&fixture.repository)
+            .output()
+            .expect("run documented refused add");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{command:?} should be refused with exit 1; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("unsupported enabled Git worktree command"),
+            "{command:?} refused for another reason: {stderr}"
+        );
+        assert!(!destination.exists(), "{command:?} created {destination:?}");
+    }
+
+    let worktrees = git(&fixture.repository, &["worktree", "list", "--porcelain"]);
+    assert_eq!(
+        String::from_utf8_lossy(&worktrees.stdout)
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        1,
+        "a refused add registered a worktree"
+    );
     assert!(!fixture.repository.join(".git/riftri").exists());
 }
 
@@ -1909,6 +2116,72 @@ fn enabled_forced_removal_of_a_managed_view_is_journaled() {
             .len(),
         64
     );
+}
+
+/// Git reads `--end-of-options` like `--`, so `git worktree remove
+/// --end-of-options -scratch` names the managed view `-scratch`. It must take
+/// the journaled removal instead of reaching real Git.
+#[cfg(target_os = "macos")]
+#[test]
+fn enabled_removal_after_end_of_options_is_journaled() {
+    let fixture = RepositoryFixture::new();
+    let destination = fixture.directory.path().join("-scratch");
+    assert!(riftri(&fixture.repository, &["enable"]).status.success());
+    let added = Command::new(env!("CARGO_BIN_EXE_riftri"))
+        .args([
+            "exec",
+            "--",
+            "git",
+            "worktree",
+            "add",
+            "-b",
+            "feature/scratch",
+        ])
+        .arg(&destination)
+        .arg("HEAD")
+        .current_dir(&fixture.repository)
+        .output()
+        .expect("add managed worktree");
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+
+    let removal = Command::new(env!("CARGO_BIN_EXE_riftri"))
+        .args([
+            "exec",
+            "--",
+            "git",
+            "worktree",
+            "remove",
+            "--end-of-options",
+            "-scratch",
+        ])
+        .current_dir(&fixture.repository)
+        .output()
+        .expect("remove managed worktree");
+
+    assert!(
+        removal.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removal.stderr)
+    );
+    assert!(!destination.exists());
+    let history = riftri(&fixture.repository, &["history", "--json"]);
+    assert!(
+        history.status.success(),
+        "{}",
+        String::from_utf8_lossy(&history.stderr)
+    );
+    let history: serde_json::Value =
+        serde_json::from_slice(&history.stdout).expect("parse history");
+    assert_eq!(history["counts"]["pending"], 0);
+    assert_eq!(history["counts"]["removed"], 1);
+    let status = riftri(&fixture.repository, &["status", "--json"]);
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).expect("parse status");
+    assert_eq!(status["operations"]["pending_removals"], 0);
+    assert_eq!(status["operations"]["completed_removals"], 1);
 }
 
 #[cfg(target_os = "macos")]
@@ -3674,6 +3947,71 @@ fn lifecycle_worktree_commands_are_still_planned() {
     assert_eq!(calls, ["worktree list"]);
 }
 
+/// Git for Windows can lose an open of `.git/config` to another process
+/// replacing it. Git then warns, skips the file and still exits 1 for the
+/// missing key, so the opt-in used to read as unset and `git worktree remove
+/// --force` went straight to Git. A Git stand-in reproduces that answer for
+/// the opt-in on any Unix host.
+#[cfg(unix)]
+#[test]
+fn a_skipped_repository_config_keeps_lifecycle_commands_refused() {
+    let fixture = RepositoryFixture::new();
+    assert!(riftri(&fixture.repository, &["enable"]).status.success());
+    let view = fixture.directory.path().join("view");
+    let view_argument = view.to_str().expect("UTF-8 view path");
+    assert!(
+        git(
+            &fixture.repository,
+            &["worktree", "add", "--quiet", "--detach", view_argument]
+        )
+        .status
+        .success()
+    );
+    let stand_in = tempdir().expect("Git stand-in directory");
+    let log = stand_in.path().join("git-invocations");
+    let program = stand_in.path().join("git");
+    fs::write(
+        &program,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$RIFTRI_TEST_GIT_LOG\"\n\
+         case \" $* \" in *' --local '*riftri.enabled*)\n\
+         echo \"warning: unable to access '.git/config': Permission denied\" >&2\n\
+         exit 1;;\nesac\nexec \"$RIFTRI_TEST_REAL_GIT\" \"$@\"\n",
+    )
+    .expect("write Git stand-in");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+        .expect("make Git stand-in executable");
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    let path = std::env::join_paths(
+        std::iter::once(stand_in.path().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .expect("stand-in PATH");
+
+    let output = fresh_shell_command(env!("CARGO_BIN_EXE_riftri"))
+        .args(["exec", "--", "git", "worktree", "remove", "--force"])
+        .arg(&view)
+        .current_dir(&fixture.repository)
+        .env("PATH", path)
+        .env("RIFTRI_TEST_REAL_GIT", real_git::real_git())
+        .env("RIFTRI_TEST_GIT_LOG", &log)
+        .output()
+        .expect("run Git through the shim");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("could not be inspected") && stderr.contains("RIFTRI_BYPASS=1"),
+        "{stderr}"
+    );
+    let calls = fs::read_to_string(&log).expect("read Git invocation log");
+    assert!(
+        !calls
+            .lines()
+            .any(|call| call.starts_with("worktree remove")),
+        "{calls}"
+    );
+    assert!(view.join("tracked.txt").is_file(), "the view was removed");
+}
+
 /// `git worktree prune` must keep working for ordinary callers once managed
 /// Riftri state exists: IDEs pass `--no-optional-locks` unconditionally, and
 /// `--dry-run` only reports. Options that could remove metadata outside the
@@ -3943,6 +4281,61 @@ fn intercepted_add_sets_up_tracking_exactly_as_git_does() {
             expected,
             "{branch} from {start}"
         );
+    }
+}
+
+/// `git -c branch.autoSetupMerge=<value> worktree add` has to leave the same
+/// upstream as plain Git. `simple` needs Git 2.37.
+#[cfg(target_os = "macos")]
+#[test]
+fn intercepted_add_honors_the_invocations_tracking_setting_as_git_does() {
+    let fixture = RepositoryFixture::new();
+    add_origin_with_feature_branch(&fixture);
+    assert!(
+        git(&fixture.repository, &["branch", "local-base"])
+            .status
+            .success()
+    );
+    assert!(riftri(&fixture.repository, &["enable"]).status.success());
+
+    for (setting, start, expected) in [
+        ("simple", "origin/feature", None),
+        ("false", "origin/feature", None),
+        ("true", "origin/feature", Some("origin/feature")),
+        ("always", "local-base", Some("local-base")),
+    ] {
+        let option = format!("branch.autoSetupMerge={setting}");
+        let add = |program: &mut Command, branch: &str| {
+            let destination = fixture.directory.path().join(branch);
+            let added = program
+                .args(["-c", &option, "worktree", "add", "-b", branch, "--"])
+                .arg(&destination)
+                .arg(start)
+                .current_dir(&fixture.repository)
+                .output()
+                .expect("run the add");
+            assert!(
+                added.status.success(),
+                "{branch}: {}",
+                String::from_utf8_lossy(&added.stderr)
+            );
+            (
+                upstream_of(&fixture.repository, branch),
+                String::from_utf8_lossy(&added.stderr).into_owned(),
+            )
+        };
+
+        let (plain, _) = add(&mut Command::new("git"), &format!("plain-{setting}"));
+        let (intercepted, stderr) = add(
+            Command::new(env!("CARGO_BIN_EXE_riftri")).args(["exec", "--", "git"]),
+            &format!("riftri-{setting}"),
+        );
+        assert!(
+            stderr.contains("Riftri created an optimized"),
+            "{setting} was not optimized: {stderr}"
+        );
+        assert_eq!(plain.as_deref(), expected, "plain Git with {setting}");
+        assert_eq!(intercepted, plain, "{setting}");
     }
 }
 

@@ -123,9 +123,9 @@ Optimized creation suppresses Git's checkout, which also suppresses its
 active. It uses Git's contract: the null object id, the new HEAD, and `1` for a
 branch checkout, executed from inside the new worktree without Riftri's own
 `GIT_DIR` exported into it. `core.hooksPath` is honored, resolved against the
-invoking worktree the way Git resolves it. Riftri refuses configured hooks for
-`post-checkout`, `post-index-change`, and `reference-transaction` before an
-optimized add. The manual checkout hook and the separate index and reference
+invoking worktree the way Git resolves it. Riftri refuses a `hook.<name>.event`
+registration for `post-checkout`, `post-index-change`, or
+`reference-transaction` before an optimized add. The manual checkout hook and the separate index and reference
 updates would otherwise change which commands run or what arguments they see.
 
 The hook runs after activation rather than inside the creation transaction,
@@ -615,7 +615,10 @@ the intent first and replace each state atomically using a temporary file,
 `fsync`, rename, and parent-directory `fsync` where the platform supports them.
 On macOS the temporary file's flush is `F_BARRIERFSYNC`, which orders its
 content before the rename, and the directory's `F_FULLFSYNC` makes both durable
-before the write returns. See D046 in [decisions.md](decisions.md).
+before the write returns. See D046 in [decisions.md](decisions.md). A directory
+flush that a journal write on the same device always follows, such as the
+destination parent before an add advances its journal, is also a barrier that
+the journal's full flush drains (D052).
 The persisted path encoding must round-trip platform-native paths, including
 non-UTF-8 Unix bytes. Recovery may repeat the cleanup associated with a recorded
 state, so every rollback action must be idempotent and validate its exact target.

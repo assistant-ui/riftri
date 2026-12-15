@@ -600,6 +600,10 @@ tracking — `branch.autoSetupMerge`, `branch.autoSetupRebase`, and any other
 configuration Git applies. Passing the resolved commit instead meant
 `-b task <path> origin/main` succeeded with no upstream, silently unlike Git.
 
+An intercepted `git -c branch.autoSetupMerge=<value> worktree add` hands that one
+setting to the internal `git worktree add`, so it stays optimized. It cannot
+change what is checked out. Every other `-c` setting is still refused.
+
 The add still uses the revision resolved before mutation. If the start point
 moves in between, Git creates the branch at the moved commit; the operation
 owns that branch, so it is pinned back to the resolved commit with a
@@ -875,9 +879,11 @@ as a full flush that could report success for writes the failed attempt
 dropped.
 
 All six journal kinds share one write path, so the pairing of barrier and
-directory flush cannot be separated. Other flushes stay full: the state,
-journal, base, and destination parent directories, and the base completion
-marker. A parent-directory flush is not skipped when the directory already
+directory flush cannot be separated. Other flushes stay full: the base
+completion marker, and every directory flush that no journal write follows
+(D052 makes the state, journal, base bucket, and destination parent directory
+flushes on the journal's device barriers). A parent-directory flush is not
+skipped when the directory already
 existed. Another process may have created it and crashed before its own flush,
 and an observer cannot tell that directory from a durable one; a durable "layout
 flushed" marker would close that gap, but it is a new state file that every
@@ -1064,6 +1070,37 @@ Rejected alternatives: estimating from `allocated_bytes` minus the base's
 allocation (the CoW-aware total `status` already prints) cannot see which
 blocks a view rewrote; a volume-delta measurement is exact but needs a quiet
 volume and cannot attribute bytes to one worktree.
+
+### D052: on macOS, a directory flush a journal write follows is a barrier
+
+A warm add made four directory flushes that a journal write's full flush on the
+same device always follows before anything depends on them: the parent of the
+state directory in `create_state_layout`, the state directory when a journal
+store is created, the base bucket's parent after the bucket is created, and the
+destination's parent after the view is renamed into place. Each was its own
+`F_FULLFSYNC`. They are now `F_BARRIERFSYNC`, the same split D046 makes for
+journal content: the directory is still fsync'd, so an entry another process
+created and never flushed is still pushed to the device and ordered before the
+journal write, and the journal directory's `F_FULLFSYNC` then persists it,
+because `fcntl(2)` says that flush drains everything fsync'd on the same device
+before it. Only the redundant cache drain goes away. A warm add now makes 11
+barriers and 7 full flushes instead of 7 and 11, and a removal 5 and 6 instead
+of 4 and 7. Move, compaction, prune, and collection journal stores get the same
+barrier when they are created.
+
+The barrier is taken only when the flushed directory and the journal directory
+report the same `st_dev`; a directory on another device, such as the parent of
+a `--state-dir` mount point, or one whose device cannot be read, keeps a full
+flush. A command that fails between the barrier and the next journal write
+leaves nothing that depends on the directory entry: the store and layout
+directories are recreated on the next command, the base bucket is created after
+the add's intent is durable and rolled back from it, and a destination rename
+that is lost leaves the `view-created` journal that recovery already handles.
+Unsupported barriers fall back to a full flush exactly as in D046. Linux and
+Windows are unchanged.
+
+Rejected alternative: skipping a parent-directory flush when the directory
+already exists, for the reason D046 gives.
 
 ## Open design questions
 

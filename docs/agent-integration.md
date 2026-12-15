@@ -42,6 +42,10 @@ $ riftri exec --worktree ../task-1 -- codex
 Inside the tree, plain `git worktree add -b agent/task-1 ../task-1 main`
 creates an optimized view; every other Git command is delegated unchanged to
 the real Git executable. Git outside the launched process is untouched.
+An add without `-b`, `--detach`, or an existing local branch, such as a bare
+`git worktree add ../task-1`, fails with exit status 1 instead of being
+optimized; see
+[which forms are optimized](global-activation.md#which-git-worktree-add-forms-are-optimized).
 `--worktree` additionally binds the process to one exact registered worktree
 root.
 
@@ -345,8 +349,10 @@ Repair resumes or rolls back interrupted journaled operations conservatively,
 skips operations still owned by live processes, and exits non-zero if anything
 needs manual attention. It is safe to run repeatedly and on a schedule.
 
-Long-lived views that accumulated private storage from since-reverted edits
-can be reset onto a fresh base without losing their Git identity:
+Compaction reclaims private storage from reverted edits in a long-lived view
+while preserving its Git identity. It requires a pristine worktree. Tracked
+changes, untracked or ignored files, and extra empty directories block it.
+See the [compaction requirements](cli.md#riftri-worktree-compact-options-path).
 
 ```console
 $ riftri worktree compact ../app-auth

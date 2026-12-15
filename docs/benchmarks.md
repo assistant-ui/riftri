@@ -336,6 +336,26 @@ view, creates one real view (up to eight), and alternates eight complete
 then checks Git cleanliness, removes the views, and verifies empty state after
 GC. No timing threshold is a correctness gate.
 
+To compare `worktree list` against retained immutable bases on Unix/native
+COW volumes:
+
+```sh
+node docs/benchmarks/list-bases.mjs /path/to/before /path/to/after \
+  /path/to/new-output-directory 5000 10
+```
+
+This commits 5,000 tracked files 10 times, adds and removes a view on each
+commit to retain 10 bases without `gc`, keeps one live view, and alternates
+six `worktree list --json` pairs. Reports must be byte-identical. It prints
+both medians, then removes the view and verifies empty state after GC and
+repair. No timing threshold is a correctness gate.
+
+On an 8-core Apple M1 (APFS, load average 7 to 22) with release builds, two
+runs at the defaults measured a `worktree list --json` median of 109.3 ms
+before and 51.2 ms after, then 84.7 ms before and 49.8 ms after. An A/A
+control running the before binary on both sides measured 88.0 ms and 94.3 ms,
+so differences under about 10% on that machine are noise.
+
 For real Git LFS coverage at the bounded-batch edges, put `git-lfs` on `PATH`
 and use matching release builds:
 

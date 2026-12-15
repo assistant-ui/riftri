@@ -4,19 +4,23 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const { parse } = require("yaml");
 
 const root = path.resolve(__dirname, "..", "..");
 const workflowDirectory = path.join(root, ".github/workflows");
 
-/** Every `uses:` in every workflow, as `{ file, line, value }`. */
-function actionReferences() {
+function workflowFiles() {
   const files = fs
     .readdirSync(workflowDirectory)
     .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"));
   assert.ok(files.length > 0, "there should be workflows to check");
+  return files;
+}
 
+/** Every `uses:` in every workflow, as `{ file, line, value }`. */
+function actionReferences() {
   const references = [];
-  for (const file of files) {
+  for (const file of workflowFiles()) {
     const text = fs.readFileSync(path.join(workflowDirectory, file), "utf8");
     text.split("\n").forEach((line, index) => {
       const match = /^\s*(?:-\s+)?uses:\s*(\S+)(.*)$/.exec(line);
@@ -112,4 +116,22 @@ test("one action resolves to one SHA across every workflow", () => {
   // Two SHAs for one action means an upgrade stopped half way, so some jobs run
   // a version nobody reviewed against the other.
   assert.deepEqual(drifted, [], `pinned to more than one SHA:\n  ${drifted.join("\n  ")}`);
+});
+
+test("only the Homebrew sync checkout persists credentials for its git push", () => {
+  const persisting = [];
+  for (const file of workflowFiles()) {
+    const workflow = parse(fs.readFileSync(path.join(workflowDirectory, file), "utf8"));
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        if (/^actions\/checkout@/i.test(step.uses)) {
+          const persist = step.with?.["persist-credentials"];
+          if (persist !== false && persist !== "false") {
+            persisting.push(`${file}:${id}`);
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(persisting, ["homebrew-freshness.yml:sync"]);
 });

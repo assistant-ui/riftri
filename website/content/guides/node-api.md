@@ -62,7 +62,7 @@ try {
   } else if (error.isBusy) {
     // A live process holds the lock; waiting and retrying is correct.
   } else if (error.isStorageFull) {
-    // Free space, then run recovery.nextCommand.
+    // Free space. Run error.receipt.nextCommand if present.
   } else if (error.needsRepair) {
     await riftri.repair();
   }
@@ -75,8 +75,8 @@ cover the branches that matter; `error.receipt` has `code`, `category`, `phase`,
 
 ## Availability
 
-`npm install riftri` works on macOS, Linux, and Windows (x64 and ARM64), and
-installs the CLI with the client.
+The npm package requires Node.js 18.18 or newer and supports macOS, Linux,
+and Windows (x64 and ARM64).
 
 See the [custom harness guide](custom-harness.md) for the lifecycle a runner
 should drive, and [`examples/`](https://github.com/assistant-ui/riftri/tree/main/examples)

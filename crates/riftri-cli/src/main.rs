@@ -1204,7 +1204,7 @@ fn run(cli: Cli) -> Result<()> {
                     print_all_states_worktree_inventory(&inventory, json)?;
                 } else {
                     let state_directory = resolve_state_directory(&repository, state_dir)?;
-                    let report = riftri_core::storage_accounting(&state_directory)?;
+                    let report = riftri_core::worktree_inventory(&state_directory)?;
                     print_worktree_inventory(&state_directory, &report, json)?;
                 }
             }

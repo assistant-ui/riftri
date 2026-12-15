@@ -1369,7 +1369,7 @@ impl JournalStore {
     pub fn create(state_directory: &Path) -> Result<Self, JournalError> {
         let directory = state_directory.join("operations");
         ensure_real_state_directory(&directory, "create journal directory")?;
-        sync_parent(&directory)?;
+        sync_parent_before_journal(&directory, &directory)?;
         Ok(Self { directory })
     }
 
@@ -1377,6 +1377,11 @@ impl JournalStore {
         Self {
             directory: state_directory.join("operations"),
         }
+    }
+
+    /// The directory every add journal is written to and fully flushed in.
+    pub fn directory(&self) -> &Path {
+        &self.directory
     }
 
     pub fn path_for(&self, operation_id: &str) -> PathBuf {
@@ -1738,7 +1743,7 @@ impl RemovalJournalStore {
     pub fn create(state_directory: &Path) -> Result<Self, JournalError> {
         let directory = state_directory.join("removals");
         ensure_real_state_directory(&directory, "create removal journal directory")?;
-        sync_parent(&directory)?;
+        sync_parent_before_journal(&directory, &directory)?;
         Ok(Self { directory })
     }
 
@@ -1831,7 +1836,7 @@ impl MoveJournalStore {
     pub fn create(state_directory: &Path) -> Result<Self, JournalError> {
         let directory = state_directory.join("moves");
         ensure_real_state_directory(&directory, "create move journal directory")?;
-        sync_parent(&directory)?;
+        sync_parent_before_journal(&directory, &directory)?;
         Ok(Self { directory })
     }
 
@@ -1926,7 +1931,7 @@ impl CompactJournalStore {
     pub fn create(state_directory: &Path) -> Result<Self, JournalError> {
         let directory = state_directory.join("compactions");
         ensure_real_state_directory(&directory, "create compaction journal directory")?;
-        sync_parent(&directory)?;
+        sync_parent_before_journal(&directory, &directory)?;
         Ok(Self { directory })
     }
 
@@ -2021,7 +2026,7 @@ impl PruneJournalStore {
     pub fn create(state_directory: &Path) -> Result<Self, JournalError> {
         let directory = state_directory.join("prunes");
         ensure_real_state_directory(&directory, "create prune journal directory")?;
-        sync_parent(&directory)?;
+        sync_parent_before_journal(&directory, &directory)?;
         Ok(Self { directory })
     }
 
@@ -2107,7 +2112,7 @@ impl CollectionJournalStore {
     pub fn create(state_directory: &Path) -> Result<Self, JournalError> {
         let directory = state_directory.join("collections");
         ensure_real_state_directory(&directory, "create collection journal directory")?;
-        sync_parent(&directory)?;
+        sync_parent_before_journal(&directory, &directory)?;
         Ok(Self { directory })
     }
 
@@ -2256,6 +2261,21 @@ fn sync_parent(path: &Path) -> Result<(), JournalError> {
 
 #[cfg(not(unix))]
 fn sync_parent(_path: &Path) -> Result<(), JournalError> {
+    Ok(())
+}
+
+/// Flush the parent of a new journal directory. A journal write's full flush
+/// on the state directory's device always follows before anything depends on
+/// it, so on that device this is a barrier (decision D052).
+#[cfg(unix)]
+fn sync_parent_before_journal(path: &Path, journal_directory: &Path) -> Result<(), JournalError> {
+    let parent = path.parent().unwrap_or(path);
+    crate::durability::sync_directory_before_journal(parent, journal_directory)
+        .map_err(|source| io("sync journal directory", parent, source))
+}
+
+#[cfg(not(unix))]
+fn sync_parent_before_journal(_path: &Path, _journal_directory: &Path) -> Result<(), JournalError> {
     Ok(())
 }
 

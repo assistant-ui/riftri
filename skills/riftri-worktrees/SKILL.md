@@ -49,8 +49,16 @@ git -C ../app-auth status --porcelain=v1
 ```
 
 Use the returned destination for all task commands. For an existing branch,
-omit `-b`: `riftri worktree add ../app-auth feature/auth --json`. Keep Git's
-branch-safety refusals; do not force-reset an existing branch. If creation fails,
+omit `-b`: `riftri --json-errors worktree add ../app-auth feature/auth --json`.
+Keep Git's branch-safety refusals; do not force-reset an existing branch.
+
+If `worktree add --json` exits non-zero but stdout still holds the add report,
+the worktree was created and the repository's `post-checkout` hook failed: the
+report shows `post_checkout.started` false or a `post_checkout.exit_code` other
+than 0, and any stderr text is the hook's own output, not a receipt. Use or
+report that worktree, tell the user the hook failed, and do not create another.
+
+Otherwise, if creation fails,
 read the structured failure receipt and inspect `riftri status --json`. Follow
 its recovery guidance only when authorized; do not repeatedly retry policy
 refusals or manually delete journals, immutable bases, or unexpected paths.
@@ -71,8 +79,19 @@ To start it in an existing registered worktree, use
 worktree or imply repository enablement.
 
 Inside that process tree, supported `git worktree` commands resolve through a
-scoped PATH shim. Ordinary Git commands pass through. Absolute Git executables,
-embedded Git libraries, and separately launched IDE processes are not covered.
+scoped PATH shim. Ordinary Git commands pass through. The shim optimizes three forms.
+
+- `git worktree add -b <new-branch> <path> [<start>]`
+- `git worktree add --detach <path> [<commit>]`
+- `git worktree add <path> <existing-local-branch>`
+
+The shim exits with status 1 for a bare path or options such as `-B`, `--force`,
+`--lock`, and `--track`. Without `-b` or `--detach`, it also refuses a second
+argument other than a local branch, such as a tag, raw commit, remote-tracking
+ref, or `HEAD`. See the [full table of add forms](https://github.com/assistant-ui/riftri/blob/main/docs/global-activation.md#which-git-worktree-add-forms-are-optimized).
+
+Absolute Git executables, embedded Git libraries, and separately launched IDE
+processes are not covered.
 Enabling a repository alone cannot retrofit the wrapper into a running agent.
 The agent still needs a task or harness that calls for a separate worktree;
 Riftri changes how it is created, not whether it is created.

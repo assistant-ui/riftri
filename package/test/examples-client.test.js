@@ -5,6 +5,7 @@
 // the package client and carried the same four bugs #349-#352 fixed there.
 
 const assert = require("node:assert/strict");
+const { execFileSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -147,6 +148,100 @@ test("isOptimizable answers false only for a refusal", { skip: onWindows }, asyn
   );
 });
 
+test("fallback-detection and isOptimizable follow destination readiness", async (t) => {
+  const { isOptimizable } = await client();
+  const directory = scratch(t);
+  const repository = path.join(directory, "repo");
+  const destination = path.join(directory, "task-detected");
+  const bin = path.join(directory, onWindows ? "riftri.exe" : "riftri");
+  // With Node as the executable, each Riftri subcommand runs its own fixture script.
+  if (onWindows) fs.copyFileSync(process.execPath, bin);
+  else fs.symlinkSync(process.execPath, bin);
+  const env = {
+    ...process.env,
+    PATH: directory + path.delimiter + process.env.PATH,
+    GIT_CONFIG_GLOBAL: path.join(root, ".cargo/test-config/git/config"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    RIFTRI_BYPASS: "1",
+  };
+  const git = (...args) => execFileSync("git", args, { env, encoding: "utf8" }).trim();
+  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+  git("init", "-q", "-b", "main", repository);
+  git("-C", repository, ...identity, "commit", "--allow-empty", "-qm", "fixture");
+
+  const doctor = (status, blockers) => {
+    const report = {
+      cow_backend_active: true,
+      repository_enabled: false,
+      destination_readiness: { status, blockers },
+    };
+    fs.writeFileSync(
+      path.join(repository, "doctor"),
+      `console.log(JSON.stringify(${JSON.stringify(report)}));`,
+    );
+  };
+  const runExample = () => {
+    const runner = path.join(root, "examples/fallback-detection/run.mjs");
+    const result = spawnSync(process.execPath, [runner, repository], { env, encoding: "utf8" });
+    assert.ifError(result.error);
+    return result;
+  };
+
+  const activation = { kind: "repository-activation", explanation: "interception is disabled" };
+  doctor("needs-activation", [activation]);
+  assert.equal(await isOptimizable(repository, destination, { bin }), true);
+  const refuseAdd = (code) => {
+    const receipt = {
+      schemaVersion: 1,
+      outcome: "failed",
+      category: "policy",
+      cleanup: "not-needed",
+      code,
+    };
+    fs.writeFileSync(
+      path.join(repository, "worktree"),
+      `console.error(JSON.stringify(${JSON.stringify(receipt)})); process.exitCode = 3;`,
+    );
+  };
+  refuseAdd("unsupported-checkout");
+  const refused = runExample();
+  assert.equal(refused.status, 0, refused.stderr);
+  assert.match(refused.stdout, /riftri refused \(unsupported-checkout\), falling back to git/);
+  assert.match(refused.stdout, /created with plain git/);
+  assert.equal(git("-C", destination, "branch", "--show-current"), "agent/detected");
+  assert.equal(
+    git("-C", destination, "rev-parse", "HEAD"),
+    git("-C", repository, "rev-parse", "HEAD"),
+  );
+
+  const assertGitFailure = (result) => {
+    const plainGit = spawnSync("git", ["worktree", "add", destination, "-b", "agent/detected"], {
+      cwd: repository,
+      env,
+      encoding: "utf8",
+    });
+    assert.ifError(plainGit.error);
+    assert.ok(plainGit.status > 0, "the plain Git add must fail");
+    assert.equal(result.status, plainGit.status, result.stderr);
+    assert.doesNotMatch(result.stdout, /created with plain git/);
+  };
+  doctor("blocked", [activation, { kind: "destination", explanation: "destination is occupied" }]);
+  assert.equal(await isOptimizable(repository, destination, { bin }), false);
+  const blocked = runExample();
+  assert.match(blocked.stdout, /backend: git \(destination is occupied\)/);
+  assertGitFailure(blocked);
+
+  git("-C", repository, "worktree", "remove", destination);
+  doctor("needs-activation", [activation]);
+  refuseAdd("branch-already-exists");
+  const existingBranch = runExample();
+  assert.match(
+    existingBranch.stdout,
+    /riftri refused \(branch-already-exists\), falling back to git/,
+  );
+  assertGitFailure(existingBranch);
+});
+
 test("the example client matches the package client's error contract", async () => {
   // Same names, so a reader moving between the two is not silently wrong.
   const { RiftriError } = await client();
@@ -211,4 +306,30 @@ test("example fallback refuses to retry a worktree created before a failed hook"
     assert.deepEqual(error.report, report);
     return true;
   });
+});
+
+// The client's doc comment decides which calls a harness makes with the default
+// `json: true`. Naming a command that rejects `--json` on the wrong side turns a
+// receipt's nextCommand, such as `riftri state unregister`, into a usage error.
+test("the example client's --json guidance matches the CLI", () => {
+  const source = fs.readFileSync(path.join(root, "examples/lib/riftri.mjs"), "utf8");
+  const comment = source.slice(0, source.indexOf("export function riftri(")).split("/**").pop();
+  const prose = comment.replace(/\s*\n\s*\*\s*/g, " ");
+  const binary = path.join(root, "target/debug", onWindows ? "riftri.exe" : "riftri");
+  const acceptsJson = (command) => {
+    const help = spawnSync(binary, [...command.split(" "), "--help"], { encoding: "utf8" });
+    assert.equal(help.status, 0, `riftri ${command} --help failed: ${help.stderr}`);
+    return /--json(?![-\w])/.test(help.stdout);
+  };
+  const accepted = ["doctor", "backends", "status", "history", "repair", "gc", "worktree list"];
+  const rejected = ["enable", "disable", "exec", "shell status", "state unregister"];
+  for (const command of accepted) {
+    const name = command.startsWith("worktree ") ? "every worktree subcommand" : command;
+    assert.ok(prose.includes(name), `the client comment must list ${command} as taking --json`);
+    assert.equal(acceptsJson(command), true, `riftri ${command} should accept --json`);
+  }
+  for (const command of rejected) {
+    assert.ok(prose.includes(command), `the client comment must tell callers to pass json: false for ${command}`);
+    assert.equal(acceptsJson(command), false, `riftri ${command} should reject --json`);
+  }
 });

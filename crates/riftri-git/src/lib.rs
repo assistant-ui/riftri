@@ -1240,7 +1240,7 @@ impl Git {
             OsString::from("--get-regexp"),
             OsString::from(pattern),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             Ok(true)
         } else if output.status.code() == Some(1) {
@@ -1278,7 +1278,7 @@ impl Git {
             OsString::from("--get-regexp"),
             OsString::from(r"^includeif\..*\.path$"),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.code() == Some(1) && output.stdout.is_empty() {
             return Ok(true);
         }
@@ -1362,7 +1362,7 @@ impl Git {
             arguments.extend([OsString::from("--git-dir"), git_path_argument(git_dir)]);
         }
         arguments.extend(["config", "--null", "--get", key].map(OsString::from));
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             Ok(Some(
                 output
@@ -1437,7 +1437,7 @@ impl Git {
             OsString::from("--get-regexp"),
             OsString::from(pattern),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             parse_config_values(&output.stdout, &keys)
         } else if output.status.code() == Some(1) && output.stdout.is_empty() {
@@ -1466,7 +1466,7 @@ impl Git {
             OsString::from("--get-all"),
             OsString::from(key),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             parse_config_value_origins(&output.stdout)
         } else if output.status.code() == Some(1) && output.stdout.is_empty() {
@@ -1485,7 +1485,7 @@ impl Git {
             OsString::from("--get"),
             OsString::from(key),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             Ok(Some(
                 output
@@ -1512,7 +1512,7 @@ impl Git {
             OsString::from("--get-all"),
             OsString::from(key),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             output
                 .stdout
@@ -1539,7 +1539,7 @@ impl Git {
             OsString::from("--get"),
             OsString::from(key),
         ];
-        let output = self.query_output_os(Some(path), &arguments)?;
+        let output = self.config_query(path, &arguments)?;
         if output.status.success() {
             match trim_line_endings(&output.stdout) {
                 b"true" => Ok(Some(true)),
@@ -1748,26 +1748,38 @@ impl Git {
         self.in_tree_attributes_for_index_with_input(path, index, paths, input.as_deref())
     }
 
-    /// Query isolated in-tree attributes, then effective attributes, reusing
+    /// Query isolated in-tree attributes and effective attributes, reusing
     /// only the immutable encoded path input. Environments remain separate.
     /// Skip the isolated query only when the caller proved the tree has no
     /// `.gitattributes`; the effective query must still detect external rules.
+    ///
+    /// Both queries only read the temporary index, so they run at the same
+    /// time; an in-tree failure is still returned ahead of an effective one.
     pub fn attribute_pair_for_index(
         &self,
         path: &Path,
         index: &TreeAttributeIndex,
-        paths: &[impl AsRef<Path>],
+        paths: &[impl AsRef<Path> + Sync],
         include_in_tree: bool,
     ) -> Result<(Vec<GitAttribute>, Vec<GitAttribute>), GitError> {
         let input = attribute_stdin(paths);
-        let in_tree = if include_in_tree {
-            self.in_tree_attributes_for_index_with_input(path, index, paths, input.as_deref())?
-        } else {
-            Vec::new()
-        };
-        let effective =
-            self.effective_attributes_for_index_with_input(path, index, paths, input.as_deref())?;
-        Ok((in_tree, effective))
+        let input = input.as_deref();
+        if !include_in_tree {
+            let effective =
+                self.effective_attributes_for_index_with_input(path, index, paths, input)?;
+            return Ok((Vec::new(), effective));
+        }
+        let (in_tree, effective) = std::thread::scope(|scope| {
+            let in_tree = scope
+                .spawn(|| self.in_tree_attributes_for_index_with_input(path, index, paths, input));
+            let effective =
+                self.effective_attributes_for_index_with_input(path, index, paths, input);
+            let in_tree = in_tree
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (in_tree, effective)
+        });
+        Ok((in_tree?, effective?))
     }
 
     /// Query an attribute-free exact tree without constructing an index.
@@ -1780,7 +1792,7 @@ impl Git {
         &self,
         path: &Path,
         tree: &ObjectId,
-        paths: &[impl AsRef<Path>],
+        paths: &[impl AsRef<Path> + Sync],
         include_in_tree: bool,
         info: &GitInfo,
     ) -> Result<(Vec<GitAttribute>, Vec<GitAttribute>), GitError> {
@@ -1898,6 +1910,24 @@ impl Git {
             attributes.extend(parse_attribute_records(&output.stdout)?);
         }
         Ok(attributes)
+    }
+
+    /// Run one read-only `git config` query. Git warns about a configuration
+    /// file it cannot open, skips it and still answers from the rest with
+    /// exit status 0 or 1, so a sharing violation on Windows can silently
+    /// drop the repository's own values. Retry such an answer once, then
+    /// fail closed instead of returning the partial snapshot.
+    fn config_query(&self, path: &Path, arguments: &[OsString]) -> Result<Output, GitError> {
+        #[cfg(windows)]
+        let environment: &[(&OsStr, &OsStr)] = &[
+            (OsStr::new("LC_ALL"), OsStr::new("C")),
+            (OsStr::new("LANGUAGE"), OsStr::new("C")),
+        ];
+        #[cfg(not(windows))]
+        let environment: &[(&OsStr, &OsStr)] = &[];
+        retry_partial_config_read(arguments, || {
+            self.spawn_output(Route::Query, Some(path), arguments, environment)
+        })
     }
 
     fn run_check_attr(
@@ -2139,12 +2169,31 @@ impl Git {
         revision: &OsStr,
         head: WorktreeHead<'_>,
     ) -> Result<(), GitError> {
-        let mut arguments = vec![
+        self.add_worktree_no_checkout_with_tracking(repository, destination, revision, head, None)
+    }
+
+    /// [`Self::add_worktree_no_checkout`] with `branch.autoSetupMerge` set for
+    /// this one command.
+    pub fn add_worktree_no_checkout_with_tracking(
+        &self,
+        repository: &Path,
+        destination: &Path,
+        revision: &OsStr,
+        head: WorktreeHead<'_>,
+        auto_setup_merge: Option<&OsStr>,
+    ) -> Result<(), GitError> {
+        let mut arguments = Vec::new();
+        if let Some(value) = auto_setup_merge {
+            let mut setting = OsString::from("branch.autoSetupMerge=");
+            setting.push(value);
+            arguments.extend([OsString::from("-c"), setting]);
+        }
+        arguments.extend([
             OsString::from("worktree"),
             OsString::from("add"),
             OsString::from("--quiet"),
             OsString::from("--no-checkout"),
-        ];
+        ]);
         let revision = match head {
             WorktreeHead::NewBranch(branch) => {
                 arguments.push(OsString::from("-b"));
@@ -3076,18 +3125,41 @@ fn retry_config_read<T>(mut query: impl FnMut() -> Result<T, GitError>) -> Resul
         disposition,
         ..
     }) = &first
+        && disposition == "exit code 128"
+        && config_open_denied(stderr.as_bytes())
     {
-        let denied = stderr.lines().any(|line| {
-            line.strip_prefix("warning: unable to access '")
-                .or_else(|| line.strip_prefix("fatal: unable to access '"))
-                .and_then(|line| line.strip_suffix("': Permission denied"))
-                .is_some_and(|path| Path::new(path).file_name() == Some(OsStr::new("config")))
-        });
-        if disposition == "exit code 128" && denied {
-            return query();
-        }
+        return query();
     }
     first
+}
+
+/// Replay a `git config` query once when Git reports that it could not open
+/// a configuration file, whatever its exit status, and refuse the answer if
+/// the second attempt is also partial.
+fn retry_partial_config_read(
+    arguments: &[OsString],
+    mut query: impl FnMut() -> Result<Output, GitError>,
+) -> Result<Output, GitError> {
+    let output = query()?;
+    if !config_open_denied(&output.stderr) {
+        return Ok(output);
+    }
+    let output = query()?;
+    if config_open_denied(&output.stderr) {
+        return Err(command_failed(arguments, &output));
+    }
+    Ok(output)
+}
+
+/// Whether Git's stderr reports a configuration file named `config` that it
+/// could not open, which it prints before skipping the file.
+fn config_open_denied(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).lines().any(|line| {
+        line.strip_prefix("warning: unable to access '")
+            .or_else(|| line.strip_prefix("fatal: unable to access '"))
+            .and_then(|line| line.strip_suffix("': Permission denied"))
+            .is_some_and(|path| Path::new(path).file_name() == Some(OsStr::new("config")))
+    })
 }
 
 /// Parse one path that Git printed on a line of its own. Exactly one trailing
@@ -4135,20 +4207,31 @@ mod tests {
         let script = fixture.path().join("git-oversized");
         let pid_file = fixture.path().join("pid");
         let id = super::ObjectId::parse("a".repeat(40)).unwrap();
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$$\" > \"{}\"\nread request\nprintf '{} blob 1000000000\\n'\nexec sleep 30\n", pid_file.display(), id.as_str())).unwrap();
+        let size = 1_000_000_000;
+        let limit = 1024;
+        let expected_detail = format!("blob {} is {size} bytes; limit is {limit}", id.as_str());
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$$\" > \"{}\"\nread request\nprintf '{} blob {size}\\n'\nexec sleep 30\n", pid_file.display(), id.as_str())).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         let handle = Git::new(&script);
         let started = std::time::Instant::now();
+        let error = handle
+            .read_small_blobs(fixture.path(), &[id], limit)
+            .expect_err("expected the oversized blob to be refused");
         assert!(
-            handle
-                .read_small_blobs(fixture.path(), &[id], 1024)
-                .is_err()
+            matches!(
+                &error,
+                super::GitError::InvalidOutput { context: "bounded blob batch", detail }
+                    if detail == &expected_detail
+            ),
+            "expected bounded blob batch refusal `{expected_detail}`, got {error}"
         );
         assert!(
             started.elapsed().as_secs() < 10,
             "failed to terminate the oversized response producer"
         );
-        let pid = fs::read_to_string(pid_file).unwrap();
+        let pid = fs::read_to_string(&pid_file).unwrap_or_else(|error| {
+            panic!("could not read PID file {}: {error}", pid_file.display())
+        });
         assert!(
             !Command::new("kill")
                 .args(["-0", pid.trim()])
@@ -7305,6 +7388,53 @@ mod tests {
         );
     }
 
+    /// The paired queries run at the same time, and an in-tree failure is
+    /// still returned ahead of an effective one that failed first.
+    #[cfg(unix)]
+    #[test]
+    fn paired_attribute_queries_overlap_and_report_the_in_tree_failure_first() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = RepositoryFixture::committed();
+        fs::write(fixture.path().join(".gitattributes"), "*.txt text\n").unwrap();
+        git(fixture.path(), &["add", ".gitattributes"]);
+        git(fixture.path(), &["commit", "-m", "attributes"]);
+        let real = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .expect("locate git");
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+        let scratch = tempfile::tempdir().expect("stand-in directory");
+        let started = scratch.path().join("effective-started");
+        let stand_in = scratch.path().join("git");
+        // The isolated query is the only `check-attr` with a `-c` prefix. It
+        // fails only once the effective query has started, which the
+        // sequential order never reached, and after that one already failed.
+        fs::write(
+            &stand_in,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n  \"-c \"*check-attr*)\n    tries=0\n    while [ ! -e '{started}' ] && [ $tries -lt 100 ]; do sleep 0.1; tries=$((tries + 1)); done\n    [ -e '{started}' ] || {{ echo 'fatal: the effective query never started' >&2; exit 128; }}\n    sleep 0.2\n    echo 'fatal: injected in-tree failure' >&2\n    exit 128 ;;\n  check-attr*)\n    : > '{started}'\n    echo 'fatal: injected effective failure' >&2\n    exit 128 ;;\nesac\nexec '{real}' \"$@\"\n",
+                started = started.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+        let handle = Git::new(&stand_in);
+        let tree = handle
+            .resolve_revision(fixture.path(), OsStr::new("HEAD"))
+            .unwrap()
+            .tree;
+        let index = handle.tree_attribute_index(fixture.path(), &tree).unwrap();
+        let paths = [PathBuf::from("file.txt")];
+
+        let error = handle
+            .attribute_pair_for_index(fixture.path(), &index, &paths, true)
+            .expect_err("both attribute queries fail");
+
+        let message = error.to_string();
+        assert!(message.contains("injected in-tree failure"), "{message}");
+    }
+
     #[test]
     fn paired_attribute_queries_preserve_isolation_native_paths_and_query_counts() {
         let fixture = RepositoryFixture::committed();
@@ -7607,6 +7737,136 @@ mod tests {
                 matches!(error, super::GitError::CommandFailed { stderr, .. } if stderr == message)
             );
         }
+    }
+
+    /// Git warns about a configuration file it cannot open and still exits
+    /// 0 or 1 with the remaining values, so every config query replays such
+    /// an answer once and then refuses it, whatever the exit status.
+    #[test]
+    fn config_queries_replay_and_then_refuse_a_skipped_config_file() {
+        fn output(code: i32, stderr: &str) -> std::process::Output {
+            #[cfg(unix)]
+            let status = std::os::unix::process::ExitStatusExt::from_raw(code << 8);
+            #[cfg(windows)]
+            let status = std::os::windows::process::ExitStatusExt::from_raw(code as u32);
+            std::process::Output {
+                status,
+                stdout: b"partial".to_vec(),
+                stderr: stderr.as_bytes().to_vec(),
+            }
+        }
+        const WARNING: &str = "warning: unable to access 'C:/repo/.git/config': Permission denied";
+        const FATAL: &str = "warning: unable to access '.git/config': Permission denied\nfatal: unable to access '.git/config': Permission denied";
+        let arguments =
+            ["config", "--local", "--bool", "--get", "riftri.enabled"].map(OsString::from);
+
+        for (code, stderr) in [(0, WARNING), (1, WARNING), (128, FATAL)] {
+            let mut attempts = 0;
+            let error = super::retry_partial_config_read(&arguments, || {
+                attempts += 1;
+                Ok(output(code, stderr))
+            })
+            .expect_err("a partial answer must not be returned");
+            assert_eq!(attempts, 2, "exit {code}");
+            assert!(
+                matches!(&error, super::GitError::CommandFailed { stderr: message, .. } if message == stderr),
+                "exit {code}: {error}"
+            );
+
+            let mut attempts = 0;
+            let answer = super::retry_partial_config_read(&arguments, || {
+                attempts += 1;
+                Ok(if attempts == 1 {
+                    output(code, stderr)
+                } else {
+                    output(0, "")
+                })
+            })
+            .expect("the replay reads the whole configuration");
+            assert_eq!(
+                (attempts, answer.status.code()),
+                (2, Some(0)),
+                "exit {code}"
+            );
+        }
+
+        for (code, stderr) in [
+            (
+                1,
+                "warning: unable to access '.git/info/attributes': Permission denied",
+            ),
+            (
+                1,
+                "warning: unable to access '/home/me/.gitconfig': Permission denied",
+            ),
+            (0, "warning: core.useBuiltinFSMonitor=true is deprecated"),
+            (1, ""),
+        ] {
+            let mut attempts = 0;
+            let answer = super::retry_partial_config_read(&arguments, || {
+                attempts += 1;
+                Ok(output(code, stderr))
+            })
+            .expect("other output is returned as Git gave it");
+            assert_eq!(
+                (attempts, answer.status.code()),
+                (1, Some(code)),
+                "{stderr}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_config_reads_fail_closed_while_the_repository_config_is_locked() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let fixture = RepositoryFixture::unborn();
+        git(fixture.path(), &["config", "riftri.enabled", "true"]);
+        git(fixture.path(), &["config", "core.autocrlf", "false"]);
+        git(
+            fixture.path(),
+            &["config", "riftri.statedir", "C:/riftri-state"],
+        );
+        let handle = Git::default();
+        let config = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(fixture.path().join(".git/config"))
+            .unwrap();
+        assert!(
+            handle
+                .local_config_bool(fixture.path(), "riftri.enabled")
+                .is_err()
+        );
+        assert!(
+            handle
+                .local_config_paths(fixture.path(), "riftri.statedir")
+                .is_err()
+        );
+        assert!(
+            handle
+                .config_values(fixture.path(), &["core.autocrlf"])
+                .is_err()
+        );
+        drop(config);
+
+        assert_eq!(
+            handle
+                .local_config_bool(fixture.path(), "riftri.enabled")
+                .unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            handle
+                .local_config_paths(fixture.path(), "riftri.statedir")
+                .unwrap(),
+            [PathBuf::from("C:/riftri-state")]
+        );
+        let values = handle
+            .config_values(fixture.path(), &["core.autocrlf"])
+            .unwrap();
+        assert_eq!(values.bool("core.autocrlf"), Some(Some(false)));
     }
 
     #[cfg(windows)]

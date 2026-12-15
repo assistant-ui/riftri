@@ -17,15 +17,15 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::worktree::{
-    git_command_root, managed_worktree_paths_in, move_worktree_inspected,
-    prune_worktrees_inspected, remove_worktree_inspected, repository_state_directories_with_git,
+    AccountingScope, add_worktree_with_tracking, git_command_root, managed_worktree_paths_in,
+    move_worktree_inspected, prune_worktrees_inspected, remove_worktree_inspected,
+    repository_state_directories_with_git, storage_accounting_scoped,
 };
 use crate::{
     AddWorktreeRequest, AddWorktreeResult, MoveWorktreeRequest, MoveWorktreeResult,
     PruneWorktreesRequest, PruneWorktreesResult, RemoveWorktreeRequest, RemoveWorktreeResult,
-    WORKTREE_METADATA_ENV, WorktreeError, WorktreeMetadata, WorktreeMode,
-    add_worktree_with_metadata, force_remove_worktree, move_worktree, prune_worktrees,
-    remove_worktree, storage_accounting,
+    WORKTREE_METADATA_ENV, WorktreeError, WorktreeMetadata, WorktreeMode, force_remove_worktree,
+    move_worktree, prune_worktrees, remove_worktree,
 };
 
 pub const ENABLED_CONFIG_KEY: &str = "riftri.enabled";
@@ -75,6 +75,8 @@ pub enum GitProxyPlan {
     OptimizedAdd {
         request: AddWorktreeRequest,
         quiet: bool,
+        /// The value of `-c branch.autoSetupMerge=<value>`, if given.
+        auto_setup_merge: Option<OsString>,
     },
     OptimizedRemove(RemoveWorktreeRequest),
     OptimizedForceRemove(RemoveWorktreeRequest),
@@ -393,6 +395,7 @@ fn plan_command_reading(
             directory,
             &arguments[context.command_index + 2..],
             context.global_options,
+            context.auto_setup_merge,
         )?,
         "remove" => plan_enabled_remove(
             &repository,
@@ -448,8 +451,16 @@ pub fn proxy_git_command(
         GitProxyPlan::Passthrough => Ok(GitProxyOutcome::Passthrough(exit_status_code(
             Git::default().passthrough(arguments)?,
         ))),
-        GitProxyPlan::OptimizedAdd { request, quiet } => {
-            match add_worktree_with_metadata(request, WorktreeMetadata::from_environment()?) {
+        GitProxyPlan::OptimizedAdd {
+            request,
+            quiet,
+            auto_setup_merge,
+        } => {
+            match add_worktree_with_tracking(
+                request,
+                WorktreeMetadata::from_environment()?,
+                auto_setup_merge.as_deref(),
+            ) {
                 Ok(result) => Ok(GitProxyOutcome::OptimizedAdd { result, quiet }),
                 // `HEAD` has no commit, so there is nothing to clone. The refusal
                 // comes before anything is recorded or created, so let Git decide,
@@ -1162,13 +1173,21 @@ fn install_durable_git_shim(
     }
 
     let destination = directory.join("git.exe");
-    if let Ok(metadata) = fs::symlink_metadata(&destination)
-        && (!metadata.is_file() || is_windows_reparse_point(&metadata))
-    {
-        return Err(shell_error(format!(
-            "shell Git shim is not a regular non-reparse file: {}",
-            destination.display()
-        )));
+    if let Ok(metadata) = fs::symlink_metadata(&destination) {
+        if !metadata.is_file() || is_windows_reparse_point(&metadata) {
+            return Err(shell_error(format!(
+                "shell Git shim is not a regular non-reparse file: {}",
+                destination.display()
+            )));
+        }
+        // A profile-evaluated hook runs in every new session. Rewriting an
+        // identical shim costs a full executable copy and flush, and can fail
+        // while another session is still running that shim.
+        if metadata.len() == source_metadata.len()
+            && files_have_identical_contents(current_executable, &destination, metadata.len())
+        {
+            return Ok(destination);
+        }
     }
 
     let mut temporary = tempfile::Builder::new()
@@ -1196,6 +1215,36 @@ fn install_durable_git_shim(
         return Err(error);
     }
     Ok(destination)
+}
+
+/// Report whether both files hold exactly `length` identical bytes.
+///
+/// Any open or read error, short read, or trailing byte reports `false`, so the
+/// caller falls back to rewriting the shim.
+#[cfg(any(target_os = "windows", test))]
+fn files_have_identical_contents(first: &Path, second: &Path, length: u64) -> bool {
+    use std::io::Read;
+
+    const CHUNK: usize = 64 * 1024;
+
+    let (Ok(mut first), Ok(mut second)) = (fs::File::open(first), fs::File::open(second)) else {
+        return false;
+    };
+    let mut first_buffer = vec![0; CHUNK];
+    let mut second_buffer = vec![0; CHUNK];
+    let mut remaining = length;
+    while remaining > 0 {
+        let size = usize::try_from(remaining).map_or(CHUNK, |remaining| remaining.min(CHUNK));
+        if first.read_exact(&mut first_buffer[..size]).is_err()
+            || second.read_exact(&mut second_buffer[..size]).is_err()
+            || first_buffer[..size] != second_buffer[..size]
+        {
+            return false;
+        }
+        remaining -= size as u64;
+    }
+    matches!(first.read(&mut first_buffer[..1]), Ok(0))
+        && matches!(second.read(&mut second_buffer[..1]), Ok(0))
 }
 
 #[cfg(target_os = "windows")]
@@ -1250,11 +1299,13 @@ fn posix_quote_path(path: &Path) -> Result<String, ActivationError> {
             path.display()
         )));
     }
-    Ok(super::quote_shell_argument(value))
+    Ok(format!("'{}'", value.replace('\'', "'\"'\"'")))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(windows, test))]
 fn powershell_quote_path(path: &Path) -> Result<String, ActivationError> {
+    use std::fmt::Write;
+
     let value = path.to_str().ok_or_else(|| {
         shell_error(format!(
             "shell path is not valid Unicode: {}",
@@ -1267,7 +1318,24 @@ fn powershell_quote_path(path: &Path) -> Result<String, ActivationError> {
             path.display()
         )));
     }
-    Ok(super::quote_shell_argument(value))
+    // PowerShell may decode native stdout using a legacy code page. Keep the
+    // script ASCII and reconstruct Unicode (including curly quotes) as data.
+    let mut quoted = String::from("'");
+    for ch in value.chars() {
+        match ch {
+            '\'' => quoted.push_str("''"),
+            ch if ch.is_ascii() => quoted.push(ch),
+            ch => {
+                quoted.push('\'');
+                for unit in ch.encode_utf16(&mut [0; 2]) {
+                    write!(quoted, " + [char]0x{unit:04X}").expect("write to string");
+                }
+                quoted.push_str(" + '");
+            }
+        }
+    }
+    quoted.push('\'');
+    Ok(quoted)
 }
 
 fn activation_with_git(git: &Git, path: &Path) -> Result<RepositoryActivation, ActivationError> {
@@ -1407,6 +1475,10 @@ struct CommandContext {
     git_directory: Option<PathBuf>,
     command_index: usize,
     global_options: GlobalOptionScope,
+    /// The last `-c branch.autoSetupMerge=<value>`. It only affects the
+    /// upstream of a new branch, so an add passes it on and the other
+    /// commands ignore it.
+    auto_setup_merge: Option<OsString>,
     /// Aliases defined for this one invocation via `-c alias.<name>=<body>`
     /// or `--config-env alias.<name>=<variable>`. Git gives these the highest
     /// configuration precedence, so an alias planner that only reads the
@@ -1438,6 +1510,14 @@ fn record_invocation_alias(aliases: &mut Vec<(String, Vec<u8>)>, assignment: &Os
         return;
     }
     aliases.push((name.to_ascii_lowercase(), body.to_vec()));
+}
+
+/// The value of a `branch.autoSetupMerge=<value>` assignment. The key on its
+/// own, which Git reads as `true`, is still refused.
+fn auto_setup_merge_value(assignment: &OsStr) -> Option<OsString> {
+    let (key, value) = split_assignment(assignment)?;
+    key.eq_ignore_ascii_case("branch.autoSetupMerge")
+        .then(|| value.to_os_string())
 }
 
 /// Split a `key=value` argument at its first `=` without requiring either
@@ -1853,6 +1933,7 @@ fn command_contexts(current_directory: &Path, arguments: &[OsString]) -> Vec<Com
     let mut repository = current_directory.to_path_buf();
     let mut git_directory = None;
     let mut global_options = GlobalOptionScope::None;
+    let mut auto_setup_merge = None;
     let mut invocation_aliases = Vec::new();
     let mut possible_value_index = None;
     let mut index = 0;
@@ -1891,8 +1972,12 @@ fn command_contexts(current_directory: &Path, arguments: &[OsString]) -> Vec<Com
             let Some(assignment) = arguments.get(index + 1) else {
                 break;
             };
-            record_invocation_alias(&mut invocation_aliases, assignment);
-            global_options.observe(GlobalOptionScope::Significant);
+            if let Some(value) = auto_setup_merge_value(assignment) {
+                auto_setup_merge = Some(value);
+            } else {
+                record_invocation_alias(&mut invocation_aliases, assignment);
+                global_options.observe(GlobalOptionScope::Significant);
+            }
             index += 2;
         } else if argument == "--config-env" {
             let Some(assignment) = arguments.get(index + 1) else {
@@ -1964,6 +2049,7 @@ fn command_contexts(current_directory: &Path, arguments: &[OsString]) -> Vec<Com
                 git_directory,
                 command_index: index,
                 global_options,
+                auto_setup_merge: auto_setup_merge.clone(),
                 invocation_aliases: invocation_aliases.clone(),
             });
             if possible_value_index != Some(index) {
@@ -2008,6 +2094,7 @@ fn plan_enabled_add(
     directory: &Path,
     arguments: &[OsString],
     global_options: GlobalOptionScope,
+    auto_setup_merge: Option<OsString>,
 ) -> Result<GitProxyPlan, ActivationError> {
     if requests_git_help(arguments) {
         return Ok(GitProxyPlan::Passthrough);
@@ -2022,8 +2109,15 @@ fn plan_enabled_add(
         // Nothing about the request is unreproducible, but Riftri also gains
         // nothing by claiming the option: ordinary Git honors it exactly.
         GlobalOptionScope::CheckoutNeutral => Ok(GitProxyPlan::Passthrough),
-        GlobalOptionScope::None => parse_enabled_add(repository, directory, arguments)
-            .map(|(request, quiet)| GitProxyPlan::OptimizedAdd { request, quiet }),
+        GlobalOptionScope::None => {
+            parse_enabled_add(repository, directory, arguments).map(|(request, quiet)| {
+                GitProxyPlan::OptimizedAdd {
+                    request,
+                    quiet,
+                    auto_setup_merge,
+                }
+            })
+        }
     }
 }
 
@@ -2180,6 +2274,20 @@ fn is_short_option_cluster(argument: &OsStr) -> bool {
     bytes.len() > 2 && bytes[0] == b'-' && bytes[1] != b'-'
 }
 
+/// Whether `argument` ends option parsing for a Git subcommand that parses
+/// its options with flags 0, as `git worktree remove` and `move` do: Git reads
+/// `--end-of-options` exactly like `--`.
+fn ends_options(argument: &OsStr) -> bool {
+    argument == "--" || argument == "--end-of-options"
+}
+
+/// Whether Git's option parser reads `argument` as an option. A lone `-` is a
+/// positional argument.
+fn is_option(argument: &OsStr) -> bool {
+    let bytes = argument.as_encoded_bytes();
+    bytes.len() > 1 && bytes[0] == b'-'
+}
+
 fn parse_enabled_remove(
     repository: &Path,
     repository_info: &RepositoryInfo,
@@ -2190,11 +2298,11 @@ fn parse_enabled_remove(
     let mut options = true;
     let mut positional = Vec::new();
     for argument in arguments {
-        if options && argument == "--" {
+        if options && ends_options(argument) {
             options = false;
         } else if options && matches!(argument.to_str(), Some("--force" | "-f")) {
             force = true;
-        } else if options && argument.to_string_lossy().starts_with('-') {
+        } else if options && is_option(argument) {
             return Ok(None);
         } else {
             positional.push(argument);
@@ -2247,7 +2355,7 @@ fn parse_enabled_move(
 ) -> Result<Option<MoveWorktreeRequest>, ActivationError> {
     let (source, destination) = match arguments {
         [source, destination] => (source, destination),
-        [separator, source, destination] if separator == "--" => (source, destination),
+        [separator, source, destination] if ends_options(separator) => (source, destination),
         _ => return Ok(None),
     };
     let source = Git::default().resolve_worktree_path(repository, directory, source)?;
@@ -2362,7 +2470,9 @@ fn plan_enabled_prune(
     let mut managed_states = Vec::new();
     for state_directory in repository_state_directories_with_git(&Git::default(), repository_info)?
     {
-        let status = storage_accounting(&state_directory)?;
+        // Planning reads only journal counts and diagnostics, so no tree is
+        // walked.
+        let status = storage_accounting_scoped(&state_directory, AccountingScope::Counts)?;
         if status.active_views > 0
             || status.pending_adds > 0
             || status.pending_removals > 0
@@ -2426,10 +2536,10 @@ fn positional_paths(arguments: &[OsString]) -> Vec<&OsStr> {
     arguments
         .iter()
         .filter_map(|argument| {
-            if options && argument == "--" {
+            if options && ends_options(argument) {
                 options = false;
                 None
-            } else if options && argument.to_string_lossy().starts_with('-') {
+            } else if options && is_option(argument) {
                 None
             } else {
                 Some(argument.as_os_str())
@@ -2807,15 +2917,86 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        BYPASS_ENV, GitProxyPlan, disable_repository, enable_repository, plan_git_command,
-        repository_activation,
+        BYPASS_ENV, GitProxyPlan, disable_repository, enable_repository,
+        files_have_identical_contents, plan_git_command, repository_activation,
     };
+
+    #[test]
+    fn identical_contents_require_every_byte_and_the_exact_length() {
+        let directory = tempdir().expect("comparison directory");
+        // Span several 64 KiB chunks plus a partial tail.
+        let bytes: Vec<u8> = (0..200_003u32).map(|index| (index % 251) as u8).collect();
+        let length = bytes.len() as u64;
+        let source = directory.path().join("source");
+        let same = directory.path().join("same");
+        let last_byte = directory.path().join("last-byte");
+        let first_chunk = directory.path().join("first-chunk");
+        let longer = directory.path().join("longer");
+        let shorter = directory.path().join("shorter");
+        fs::write(&source, &bytes).expect("write source");
+        fs::write(&same, &bytes).expect("write identical copy");
+        let mut changed = bytes.clone();
+        *changed.last_mut().expect("last byte") ^= 1;
+        fs::write(&last_byte, &changed).expect("write last-byte change");
+        let mut changed = bytes.clone();
+        changed[0] ^= 1;
+        fs::write(&first_chunk, &changed).expect("write first-byte change");
+        let mut changed = bytes.clone();
+        changed.push(0);
+        fs::write(&longer, &changed).expect("write longer copy");
+        fs::write(&shorter, &bytes[..bytes.len() - 1]).expect("write shorter copy");
+
+        assert!(files_have_identical_contents(&source, &same, length));
+        assert!(!files_have_identical_contents(&source, &last_byte, length));
+        assert!(!files_have_identical_contents(
+            &source,
+            &first_chunk,
+            length
+        ));
+        assert!(!files_have_identical_contents(&source, &longer, length));
+        assert!(!files_have_identical_contents(&source, &shorter, length));
+        assert!(!files_have_identical_contents(
+            &source,
+            &directory.path().join("missing"),
+            length
+        ));
+    }
     #[cfg(unix)]
     use super::{
         PROCESS_SHIM_DIR_ENV, PROCESS_SHIM_DIR_PREFIX, REAL_GIT_MARKER_FILE, SHELL_SHIM_DIR_ENV,
         prepare_posix_shell_deactivation_inner, record_real_git_marker, resolve_stripped_real_git,
     };
     use crate::WorktreeMode;
+
+    #[test]
+    fn powershell_quotes_ascii_paths() {
+        for (path, quoted) in [
+            (r"C:\Program Files\Git", r"'C:\Program Files\Git'"),
+            (r"C:\O'Brien", r"'C:\O''Brien'"),
+        ] {
+            assert_eq!(
+                super::powershell_quote_path(Path::new(path)).unwrap(),
+                quoted
+            );
+        }
+    }
+
+    #[test]
+    fn powershell_encodes_unicode_paths_as_ascii() {
+        for (character, units) in [
+            ('\u{2018}', "[char]0x2018"),
+            ('\u{2019}', "[char]0x2019"),
+            ('\u{201a}', "[char]0x201A"),
+            ('\u{201b}', "[char]0x201B"),
+            ('\u{1f331}', "[char]0xD83C + [char]0xDF31"),
+        ] {
+            let path = format!(r"C:\O{character}Brien");
+            assert_eq!(
+                super::powershell_quote_path(Path::new(&path)).unwrap(),
+                format!(r"'C:\O' + {units} + 'Brien'")
+            );
+        }
+    }
 
     #[test]
     fn repository_enable_is_local_and_reversible() {
@@ -3050,7 +3231,7 @@ mod tests {
             arguments.extend(options.iter().map(OsString::from));
             let plan = plan_git_command(fixture.path(), &arguments)
                 .unwrap_or_else(|error| panic!("{options:?} was refused: {error}"));
-            let GitProxyPlan::OptimizedAdd { request, quiet } = plan else {
+            let GitProxyPlan::OptimizedAdd { request, quiet, .. } = plan else {
                 panic!("{options:?} was not optimized");
             };
             assert_eq!(request.mode, expected_mode, "{options:?}");
@@ -3318,6 +3499,66 @@ mod tests {
         let error = plan_git_command(fixture.path(), &arguments)
             .expect_err("invocation config must not be ignored");
         assert!(error.to_string().contains("invocation-level configuration"));
+    }
+
+    /// Worktrunk passes `-c branch.autoSetupMerge=simple` on every add.
+    #[test]
+    fn enabled_add_carries_the_invocations_branch_tracking_setting() {
+        let fixture = repository_fixture();
+        enable_repository(fixture.path()).expect("enable repository");
+        let plan = |options: &[&str]| {
+            let add = ["worktree", "add", "-b", "tracked", "../tracked-view"];
+            let arguments = options
+                .iter()
+                .chain(&add)
+                .map(OsString::from)
+                .collect::<Vec<_>>();
+            plan_git_command(fixture.path(), &arguments)
+        };
+
+        for (options, expected) in [
+            (&[][..], None),
+            (&["-c", "branch.autoSetupMerge=simple"][..], Some("simple")),
+            (&["-c", "BRANCH.autosetupmerge=false"], Some("false")),
+            (
+                &[
+                    "-c",
+                    "branch.autoSetupMerge=always",
+                    "-c",
+                    "branch.autosetupmerge=simple",
+                ],
+                Some("simple"),
+            ),
+        ] {
+            let Ok(GitProxyPlan::OptimizedAdd {
+                auto_setup_merge, ..
+            }) = plan(options)
+            else {
+                panic!("{options:?} was not optimized");
+            };
+            assert_eq!(
+                auto_setup_merge.as_deref(),
+                expected.map(OsStr::new),
+                "{options:?}"
+            );
+        }
+
+        for options in [
+            &["-c", "branch.autoSetupMerge"][..],
+            &["-c", "branch.autoSetupRebase=always"],
+            &[
+                "-c",
+                "branch.autoSetupMerge=simple",
+                "-c",
+                "core.autocrlf=true",
+            ],
+        ] {
+            let error = plan(options).expect_err("other invocation config must stay refused");
+            assert!(
+                error.to_string().contains("invocation-level configuration"),
+                "{options:?}: {error}"
+            );
+        }
     }
 
     /// `worktree add` is the only subcommand Riftri intercepts eagerly, so its
@@ -4389,6 +4630,7 @@ mod tests {
             git_directory: None,
             command_index: 0,
             global_options: super::GlobalOptionScope::Significant,
+            auto_setup_merge: None,
             invocation_aliases: vec![
                 ("inner".to_owned(), "worktree remove".into()),
                 ("outer".to_owned(), "inner --force".into()),
@@ -4444,6 +4686,7 @@ mod tests {
             git_directory: None,
             command_index: 0,
             global_options: super::GlobalOptionScope::Significant,
+            auto_setup_merge: None,
             invocation_aliases,
         };
         let arguments = [OsString::from("hop1"), OsString::from("view")];
@@ -4907,6 +5150,125 @@ mod tests {
         assert!(
             error.to_string().contains("managed Riftri worktree"),
             "{error}"
+        );
+    }
+
+    /// Git reads `--end-of-options` like `--` in `git worktree remove` and
+    /// `move`, so a managed view whose name starts with a dash still reaches
+    /// the journaled path, or the guard, instead of ordinary Git.
+    #[cfg_attr(
+        not(any(
+            target_os = "macos",
+            all(
+                feature = "native-cow-integration",
+                any(target_os = "linux", target_os = "windows")
+            )
+        )),
+        ignore = "requires a native copy-on-write worktree backend"
+    )]
+    #[test]
+    fn end_of_options_names_a_dash_leading_managed_worktree() {
+        let parent = tempdir().expect("fixture parent");
+        let parent = fs::canonicalize(parent.path()).expect("canonical fixture parent");
+        let repository = parent.join("repository");
+        fs::create_dir(&repository).expect("create repository");
+        git(&repository, &["init", "--quiet"]);
+        git(&repository, &["config", "user.name", "Riftri Tests"]);
+        git(
+            &repository,
+            &["config", "user.email", "riftri@example.invalid"],
+        );
+        git(&repository, &["config", "core.autocrlf", "false"]);
+        fs::write(repository.join("tracked.txt"), "tracked\n").expect("write fixture");
+        git(&repository, &["add", "--", "tracked.txt"]);
+        git(&repository, &["commit", "--quiet", "-m", "initial"]);
+        enable_repository(&repository).expect("enable repository");
+        let view = parent.join("-scratch");
+        crate::add_worktree(crate::AddWorktreeRequest {
+            repository: repository.clone(),
+            destination: view.clone(),
+            revision: OsString::from("HEAD"),
+            mode: crate::WorktreeMode::Detached,
+            state_dir: None,
+            sparse_directories: Vec::new(),
+        })
+        .expect("create managed worktree");
+        let arguments = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        let inspected = riftri_git::Git::default()
+            .inspect_repository(&repository)
+            .expect("inspect repository");
+
+        let (removal, force) = super::parse_enabled_remove(
+            &repository,
+            &inspected,
+            &parent,
+            &arguments(&["--end-of-options", "-scratch"]),
+        )
+        .expect("parse removal")
+        .expect("the managed view after --end-of-options");
+        assert!(!force);
+        // A bare name is a worktree-list suffix selector, so the parsed path is
+        // Git's own spelling of the view, which on Windows is not verbatim.
+        assert_eq!(
+            fs::canonicalize(&removal.destination).expect("canonical removal"),
+            view
+        );
+        let (_, force) = super::parse_enabled_remove(
+            &repository,
+            &inspected,
+            &parent,
+            &arguments(&["-f", "--end-of-options", "-scratch"]),
+        )
+        .expect("parse forced removal")
+        .expect("the managed view after -f --end-of-options");
+        assert!(force);
+
+        let relocation = super::parse_enabled_move(
+            &repository,
+            &inspected,
+            &parent,
+            &arguments(&["--end-of-options", "-scratch", "moved"]),
+        )
+        .expect("parse move")
+        .expect("the managed view after --end-of-options");
+        assert_eq!(
+            fs::canonicalize(&relocation.source).expect("canonical move source"),
+            view
+        );
+        assert_eq!(relocation.destination, parent.join("moved"));
+
+        for operation in ["remove", "move"] {
+            let error = super::guard_managed_path_lifecycle(
+                &repository,
+                &inspected,
+                &parent,
+                &arguments(&["--bogus", "--end-of-options", "-scratch", "moved"]),
+                operation,
+            )
+            .expect_err("the guard must see the path after --end-of-options");
+            assert!(
+                error.to_string().contains("managed Riftri worktree"),
+                "{operation}: {error}"
+            );
+        }
+    }
+
+    /// Option parsing ends at the first `--` or `--end-of-options`; a later
+    /// `--end-of-options`, and a lone `-` anywhere, are positional, as in Git.
+    #[test]
+    fn positional_paths_follow_gits_end_of_options_rules() {
+        let arguments = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            super::positional_paths(&arguments(&["--", "--end-of-options"])),
+            ["--end-of-options"]
+        );
+        assert_eq!(
+            super::positional_paths(&arguments(&["--end-of-options", "--", "-x"])),
+            ["--", "-x"]
+        );
+        assert_eq!(
+            super::positional_paths(&arguments(&["-f", "-", "--force", "view"])),
+            ["-", "view"]
         );
     }
 

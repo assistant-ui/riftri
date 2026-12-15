@@ -39,6 +39,55 @@ pub(crate) fn sync_before_rename(file: &File) -> io::Result<()> {
     sync_full(file)
 }
 
+/// Flush a directory whose new entries only a later journal write depends on.
+/// On macOS this is `F_BARRIERFSYNC`: the directory is still fsync'd, so an
+/// entry another process created and never flushed is pushed to the device
+/// and ordered before everything that follows, but the drive cache is not
+/// drained. The caller must issue [`sync_full`] on the same device before
+/// anything relies on the directory's entries, and a command that ends
+/// without that full flush must leave nothing that depends on them
+/// (decision D052).
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_directory_before_full(directory: &File) -> io::Result<()> {
+    sync_before_rename_with(directory, issue_barrier)
+}
+
+/// Flush a directory whose new entries only a later journal write depends on.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn sync_directory_before_full(directory: &File) -> io::Result<()> {
+    sync_full(directory)
+}
+
+/// Flush `directory` before a journal write in `journal_directory`. The barrier
+/// of [`sync_directory_before_full`] is only enough when the journal's full
+/// flush drains the same device, so any other directory, or one whose device
+/// cannot be compared, takes a full flush.
+#[cfg(unix)]
+pub(crate) fn sync_directory_before_journal(
+    directory: &std::path::Path,
+    journal_directory: &std::path::Path,
+) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = File::open(directory)?;
+    let directory_device = file.metadata()?.dev();
+    let journal_device = std::fs::metadata(journal_directory).map(|metadata| metadata.dev());
+    sync_directory_on_device(&file, directory_device, journal_device.ok())
+}
+
+#[cfg(unix)]
+fn sync_directory_on_device(
+    directory: &File,
+    directory_device: u64,
+    journal_device: Option<u64>,
+) -> io::Result<()> {
+    if journal_device == Some(directory_device) {
+        sync_directory_before_full(directory)
+    } else {
+        sync_full(directory)
+    }
+}
+
 /// Flush a file or directory all the way to stable storage. On macOS this is
 /// `F_FULLFSYNC`, which also persists everything fsync'd on the same device
 /// before it.
@@ -98,7 +147,10 @@ mod tests {
     use std::cell::Cell;
     use std::io::{self, Write};
 
-    use super::{sync_before_rename, sync_before_rename_with};
+    use super::{
+        sync_before_rename, sync_before_rename_with, sync_directory_before_journal,
+        sync_directory_on_device,
+    };
     use crate::test_hooks::{Flush, take_flushes};
 
     fn written_file() -> (tempfile::TempDir, std::fs::File) {
@@ -115,6 +167,38 @@ mod tests {
         take_flushes();
         sync_before_rename(&file).expect("barrier");
         assert_eq!(take_flushes(), [Flush::Barrier]);
+    }
+
+    /// A directory on the journal's device is ordered with a barrier
+    /// that the next journal write's full flush drains.
+    #[test]
+    fn a_directory_on_the_journal_device_is_ordered_with_a_barrier() {
+        let directory = tempfile::tempdir().expect("directory");
+        let state = directory.path().join("state");
+        std::fs::create_dir(&state).expect("state");
+        take_flushes();
+        sync_directory_before_journal(directory.path(), &state).expect("barrier");
+        assert_eq!(take_flushes(), [Flush::Barrier]);
+    }
+
+    /// A directory on another device, or one whose device is unknown, is not
+    /// drained by the journal's full flush, so it takes a full flush itself.
+    #[test]
+    fn a_directory_off_the_journal_device_takes_a_full_flush() {
+        let directory = tempfile::tempdir().expect("directory");
+        let file = std::fs::File::open(directory.path()).expect("open directory");
+        for journal_device in [Some(2), None] {
+            take_flushes();
+            sync_directory_on_device(&file, 1, journal_device).expect("full flush");
+            assert_eq!(take_flushes(), [Flush::Full], "{journal_device:?}");
+        }
+        take_flushes();
+        sync_directory_on_device(&file, 1, Some(1)).expect("barrier");
+        assert_eq!(take_flushes(), [Flush::Barrier]);
+        let missing = directory.path().join("missing");
+        take_flushes();
+        sync_directory_before_journal(directory.path(), &missing).expect("full flush");
+        assert_eq!(take_flushes(), [Flush::Full]);
     }
 
     /// A filesystem or device that does not implement the barrier gets a full

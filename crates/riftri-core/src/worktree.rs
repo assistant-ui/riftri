@@ -715,8 +715,18 @@ pub fn add_worktree_with_metadata(
     request: AddWorktreeRequest,
     metadata: WorktreeMetadata,
 ) -> Result<AddWorktreeResult, WorktreeError> {
+    add_worktree_with_tracking(request, metadata, None)
+}
+
+/// [`add_worktree_with_metadata`], with the caller's `branch.autoSetupMerge`
+/// passed to the Git command that creates the branch.
+pub(crate) fn add_worktree_with_tracking(
+    request: AddWorktreeRequest,
+    metadata: WorktreeMetadata,
+    auto_setup_merge: Option<&OsStr>,
+) -> Result<AddWorktreeResult, WorktreeError> {
     validate_lifecycle_git_environment()?;
-    add_worktree_inner_with_metadata(request, metadata, None, true)
+    add_worktree_inner_with_metadata(request, metadata, auto_setup_merge, None, true)
 }
 
 /// Refuse a proposed new-worktree destination with exactly the refusals
@@ -1573,7 +1583,7 @@ pub fn worktree_inventory_across_states(
     // main root queried from a linked worktree) still get their own inspection.
     identity_cache.insert(repository_root.to_path_buf(), Some(query_identity.clone()));
     for (state_directory, source) in discovered {
-        let report = match storage_accounting(&state_directory) {
+        let report = match worktree_inventory(&state_directory) {
             Ok(report) => report,
             Err(error) => {
                 inventory.states.push(StateWorktreeInventory {
@@ -2032,8 +2042,38 @@ pub fn worktree_history(_state_directory: &Path) -> Result<WorktreeHistoryReport
     Ok(WorktreeHistoryReport::default())
 }
 
+/// How much of a state directory [`storage_accounting_scoped`] measures on
+/// disk. Journals, Git inventories and diagnostics are read in every scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AccountingScope {
+    /// Views, every referenced and retained base, and the totals.
+    Full,
+    /// Views only: no base is listed or walked, `bases` is empty, the totals
+    /// are zero and `saved_bytes` is `None`.
+    Views,
+    /// No tree walks at all: views carry zero sizes as well.
+    Counts,
+}
+
 pub fn storage_accounting(
     state_directory: &Path,
+) -> Result<StorageAccountingReport, WorktreeError> {
+    storage_accounting_scoped(state_directory, AccountingScope::Full)
+}
+
+/// The views and diagnostic issues of [`storage_accounting`] without walking
+/// any immutable base, so its cost follows the live views rather than the
+/// bases retained since the last `gc`. `bases` is empty, the totals are zero
+/// and `saved_bytes` is `None`.
+pub fn worktree_inventory(
+    state_directory: &Path,
+) -> Result<StorageAccountingReport, WorktreeError> {
+    storage_accounting_scoped(state_directory, AccountingScope::Views)
+}
+
+pub(crate) fn storage_accounting_scoped(
+    state_directory: &Path,
+    scope: AccountingScope,
 ) -> Result<StorageAccountingReport, WorktreeError> {
     let state_directory = absolute_path(state_directory)?;
     let state_directory =
@@ -2255,69 +2295,72 @@ pub fn storage_accounting(
             });
         }
     }
-    // Listing retained bases does not depend on the views, so their walks
-    // can share one worker pool; its error is applied after the views'.
-    let retained_bases = retained_base_paths(&state_directory, UnsafeBaseInventory::Ignore);
-    if let Ok(retained_bases) = &retained_bases {
-        for base_path in retained_bases {
-            references.entry(base_path.clone()).or_default();
-        }
-    }
-    let references = references.into_iter().collect::<Vec<_>>();
-    let mut base_usage_requests = Vec::new();
-    let base_usage_indices = references
-        .iter()
-        .map(|(path, _)| {
-            path.is_dir().then(|| {
-                let index = base_usage_requests.len();
-                base_usage_requests.push(TreeUsageRequest {
-                    path: path.clone(),
-                    allocated_path: None,
+    let mut bases = Vec::new();
+    let (total_logical_bytes, total_allocated_bytes, saved_bytes) = match scope {
+        AccountingScope::Full => {
+            // Listing retained bases does not depend on the views, so their
+            // walks can share one worker pool; its error is applied after the
+            // views'.
+            let retained_bases = retained_base_paths(&state_directory, UnsafeBaseInventory::Ignore);
+            if let Ok(retained_bases) = &retained_bases {
+                for base_path in retained_bases {
+                    references.entry(base_path.clone()).or_default();
+                }
+            }
+            let references = references.into_iter().collect::<Vec<_>>();
+            let mut base_usage_requests = Vec::new();
+            let base_usage_indices = references
+                .iter()
+                .map(|(path, _)| {
+                    path.is_dir().then(|| {
+                        let index = base_usage_requests.len();
+                        base_usage_requests.push(TreeUsageRequest {
+                            path: path.clone(),
+                            allocated_path: None,
+                        });
+                        index
+                    })
+                })
+                .collect::<Vec<_>>();
+            let (view_results, base_usages) = view_and_base_usages(
+                &view_usage_requests,
+                retained_bases.map(|_| base_usage_requests),
+            )?;
+            apply_view_usages(&mut views, view_results);
+            bases.reserve(references.len());
+            for ((path, reference_count), usage_index) in
+                references.into_iter().zip(base_usage_indices)
+            {
+                let (logical_bytes, allocated_bytes) = usage_index
+                    .map(|index| base_usages[index])
+                    .unwrap_or((0, 0));
+                let damaged = is_regular_file_if_present(&damaged_base_marker(&path))?;
+                bases.push(BaseStorageAccounting {
+                    path,
+                    reference_count,
+                    logical_bytes,
+                    allocated_bytes,
+                    damaged,
                 });
-                index
-            })
-        })
-        .collect::<Vec<_>>();
-    let (view_results, base_usages) = view_and_base_usages(
-        &view_usage_requests,
-        retained_bases.map(|_| base_usage_requests),
-    )?;
-    for (view, (logical_bytes, allocated_bytes, private_bytes)) in
-        views.iter_mut().zip(view_results)
-    {
-        view.logical_bytes = logical_bytes;
-        view.allocated_bytes = allocated_bytes;
-        // An OverlayFS view's private bytes are its upper layer, which is
-        // what its allocated bytes already measure.
-        view.private_bytes = if view.backend == BackendKind::OverlayFs {
-            Some(allocated_bytes)
-        } else {
-            private_bytes
-        };
-    }
+            }
+            let total_logical_bytes = bases
+                .iter()
+                .map(|base| base.logical_bytes)
+                .chain(views.iter().map(|view| view.logical_bytes))
+                .fold(0_u64, u64::saturating_add);
+            (
+                total_logical_bytes,
+                cow_aware_allocated_total(&bases, &views),
+                saved_bytes(&bases, &views),
+            )
+        }
+        AccountingScope::Views => {
+            apply_view_usages(&mut views, view_usages(&view_usage_requests)?);
+            (0, 0, None)
+        }
+        AccountingScope::Counts => (0, 0, None),
+    };
     views.sort_unstable_by(|left, right| left.destination.cmp(&right.destination));
-    let mut bases = Vec::with_capacity(references.len());
-    for ((path, reference_count), usage_index) in references.into_iter().zip(base_usage_indices) {
-        let (logical_bytes, allocated_bytes) = usage_index
-            .map(|index| base_usages[index])
-            .unwrap_or((0, 0));
-        let damaged = is_regular_file_if_present(&damaged_base_marker(&path))?;
-        bases.push(BaseStorageAccounting {
-            path,
-            reference_count,
-            logical_bytes,
-            allocated_bytes,
-            damaged,
-        });
-    }
-
-    let total_logical_bytes = bases
-        .iter()
-        .map(|base| base.logical_bytes)
-        .chain(views.iter().map(|view| view.logical_bytes))
-        .fold(0_u64, u64::saturating_add);
-    let total_allocated_bytes = cow_aware_allocated_total(&bases, &views);
-    let saved_bytes = saved_bytes(&bases, &views);
     let mut state_diagnosis = diagnose_state_paths(
         &state_directory,
         &add_journals,
@@ -2430,6 +2473,21 @@ pub fn storage_accounting(
         total_allocated_bytes,
         saved_bytes,
     })
+}
+
+/// Fills each view's measured sizes from [`view_usages`] results, in order.
+fn apply_view_usages(views: &mut [ViewStorageAccounting], usages: Vec<(u64, u64, Option<u64>)>) {
+    for (view, (logical_bytes, allocated_bytes, private_bytes)) in views.iter_mut().zip(usages) {
+        view.logical_bytes = logical_bytes;
+        view.allocated_bytes = allocated_bytes;
+        // An OverlayFS view's private bytes are its upper layer, which is
+        // what its allocated bytes already measure.
+        view.private_bytes = if view.backend == BackendKind::OverlayFs {
+            Some(allocated_bytes)
+        } else {
+            private_bytes
+        };
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -4500,6 +4558,7 @@ fn prune_worktrees_resolved(
 fn add_worktree_inner_with_metadata(
     _request: AddWorktreeRequest,
     _metadata: WorktreeMetadata,
+    _auto_setup_merge: Option<&OsStr>,
     _fail_after: Option<AddWorktreePhase>,
     _rollback_on_error: bool,
 ) -> Result<AddWorktreeResult, WorktreeError> {
@@ -4521,15 +4580,67 @@ fn add_worktree_inner(
     add_worktree_inner_with_metadata(
         request,
         WorktreeMetadata::new(),
+        None,
         fail_after,
         rollback_on_error,
     )
+}
+
+/// Refuse a `-b` add whose branch already exists. Git refuses it too, but
+/// only after Riftri has journaled the add. `target` is the branch's current
+/// local target, which the caller has already looked up.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn refuse_existing_new_branch(
+    mode: &WorktreeMode,
+    target: Option<&ObjectId>,
+) -> Result<(), WorktreeError> {
+    if let WorktreeMode::NewBranch(branch) = mode
+        && target.is_some()
+    {
+        return Err(WorktreeError::BranchAlreadyExists(format!(
+            "a branch named {} already exists; choose another name or check it out with an existing-branch add",
+            branch.to_string_lossy()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse an existing-branch add whose branch a registered worktree already
+/// has checked out. Git refuses it too, but only after Riftri has journaled
+/// the add.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn refuse_checked_out_branch(
+    worktrees: &[riftri_git::WorktreeInfo],
+    mode: &WorktreeMode,
+) -> Result<(), WorktreeError> {
+    let WorktreeMode::ExistingBranch(branch) = mode else {
+        return Ok(());
+    };
+    let mut reference = b"refs/heads/".to_vec();
+    reference.extend_from_slice(branch.as_encoded_bytes());
+    if let Some(holder) = worktrees
+        .iter()
+        .find(|worktree| worktree.branch.as_deref() == Some(reference.as_slice()))
+    {
+        let clear = if holder.prunable_reason.is_some() {
+            "; that worktree is gone, so run `git worktree prune` to release the branch"
+        } else {
+            ""
+        };
+        return Err(WorktreeError::BranchCheckedOut(format!(
+            "branch {} is already checked out at {}{clear}",
+            branch.to_string_lossy(),
+            holder.path.display()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn add_worktree_inner_with_metadata(
     request: AddWorktreeRequest,
     metadata: WorktreeMetadata,
+    auto_setup_merge: Option<&OsStr>,
     fail_after: Option<AddWorktreePhase>,
     rollback_on_error: bool,
 ) -> Result<AddWorktreeResult, WorktreeError> {
@@ -4581,23 +4692,50 @@ fn add_worktree_inner_with_metadata(
     // an operational `git-failed` with unknown cleanup — and re-running a task
     // with the same branch name is one of the commonest agent mistakes
     // (#425). Checking here refuses before anything is written.
-    if let WorktreeMode::NewBranch(branch) = &request.mode
-        && git.local_branch_target(&repository_root, branch)?.is_some()
-    {
-        return Err(WorktreeError::BranchAlreadyExists(format!(
-            "a branch named {} already exists; choose another name or check it out with an existing-branch add",
-            branch.to_string_lossy()
-        )));
-    }
+    //
+    // The branch lookup and these four other read-only queries take none of
+    // each other's output, so they run at the same time and most of their
+    // process launches leave the critical path. Their results are still read
+    // in the order the checks below have always run, so the first refusal or
+    // error is unchanged. A refused add, or one naming a missing branch, now
+    // also runs the other queries, though; in a treeless partial clone, for
+    // example, `ls-tree` may lazily fetch the tree before a registered
+    // destination is refused.
+    let (branch_target, registered_worktrees, checkout_config, git_info, tree_entries) =
+        std::thread::scope(|scope| {
+            fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            }
+            let branch_target = match &request.mode {
+                WorktreeMode::NewBranch(branch) | WorktreeMode::ExistingBranch(branch) => {
+                    Some(scope.spawn(|| git.local_branch_target(&repository_root, branch)))
+                }
+                WorktreeMode::Detached => None,
+            };
+            let checkout_config =
+                scope.spawn(|| git.config_values(&repository_root, CHECKOUT_CONFIG_KEYS));
+            let git_info = scope.spawn(|| git.detect());
+            let tree_entries = scope.spawn(|| git.list_tree(&repository_root, &resolved.tree));
+            let registered_worktrees = git.list_worktrees(&repository_root);
+            (
+                branch_target.map(join),
+                registered_worktrees,
+                join(checkout_config),
+                join(git_info),
+                join(tree_entries),
+            )
+        });
+    let branch_target = branch_target.transpose()?.flatten();
+    refuse_existing_new_branch(&request.mode, branch_target.as_ref())?;
     if let WorktreeMode::ExistingBranch(branch) = &request.mode {
-        let target = git
-            .local_branch_target(&repository_root, branch)?
-            .ok_or_else(|| {
-                WorktreeError::InvalidRequest(format!(
-                    "existing local branch does not exist: {}",
-                    branch.to_string_lossy()
-                ))
-            })?;
+        let target = branch_target.ok_or_else(|| {
+            WorktreeError::InvalidRequest(format!(
+                "existing local branch does not exist: {}",
+                branch.to_string_lossy()
+            ))
+        })?;
         if target != resolved.commit {
             return Err(WorktreeError::InvalidRequest(format!(
                 "existing branch moved from {} to {} while the request was being validated",
@@ -4609,7 +4747,7 @@ fn add_worktree_inner_with_metadata(
     // Git also refuses a destination it still registers, even once the
     // directory is gone, but only after Riftri has journaled the add, and
     // rollback then mistook that stale registration for its own (#461).
-    let registered_worktrees = git.list_worktrees(&repository_root)?;
+    let registered_worktrees = registered_worktrees?;
     if let Some(registered) = registered_worktrees
         .iter()
         .find(|worktree| paths_match(&worktree.path, &destination))
@@ -4627,40 +4765,24 @@ fn add_worktree_inner_with_metadata(
     // Git refuses a branch another worktree has checked out, but only after
     // Riftri has journaled the add, so re-running a task on the same branch
     // ended as an operational `git-failed` with unknown cleanup (#425).
-    if let WorktreeMode::ExistingBranch(branch) = &request.mode {
-        let mut reference = b"refs/heads/".to_vec();
-        reference.extend_from_slice(branch.as_encoded_bytes());
-        if let Some(holder) = registered_worktrees
-            .iter()
-            .find(|worktree| worktree.branch.as_deref() == Some(reference.as_slice()))
-        {
-            let clear = if holder.prunable_reason.is_some() {
-                "; that worktree is gone, so run `git worktree prune` to release the branch"
-            } else {
-                ""
-            };
-            return Err(WorktreeError::BranchCheckedOut(format!(
-                "branch {} is already checked out at {}{clear}",
-                branch.to_string_lossy(),
-                holder.path.display()
-            )));
-        }
-    }
-    let checkout_config = git.config_values(&repository_root, CHECKOUT_CONFIG_KEYS)?;
+    refuse_checked_out_branch(&registered_worktrees, &request.mode)?;
+    let checkout_config = checkout_config?;
     let sparse_directories = resolve_sparse_profile(
         &git,
         &repository_root,
         &request.sparse_directories,
         Some(&checkout_config),
     )?;
-    let compatibility = validate_resolved_compatibility(
+    let compatibility = refuse_compatibility_blockers(analyze_compatibility_with_tree_entries(
         &git,
+        &git_info?,
+        tree_entries?,
         &repository_root,
         &repository.identity.common_git_dir,
         &resolved,
         &sparse_directories,
         Some(checkout_config),
-    )?;
+    )?)?;
     let hooks_path = resolve_post_checkout_hooks_path(&git, compatibility.hooks_path.as_deref())?;
     validate_destination_path_semantics(&compatibility.checkout_paths, &destination)?;
     if !sparse_directories.is_empty() {
@@ -4710,6 +4832,11 @@ fn add_worktree_inner_with_metadata(
     // is what actually prevents a duplicate journal: a second active journal
     // for one path wedges every later `remove` and `repair` with "multiple
     // active Riftri journals reference".
+    #[cfg(test)]
+    crate::test_hooks::fire(
+        crate::test_hooks::FilesystemRacePoint::AddMetadataLockWait,
+        &repository_root,
+    );
     let mut metadata_lock =
         acquire_git_worktree_metadata_lock(&repository.identity.common_git_dir)?;
     let mut claimants = add_journals_claiming_destination(&state_directory, &destination)?;
@@ -4747,9 +4874,30 @@ fn add_worktree_inner_with_metadata(
             },
         ));
     }
-    // The destination was validated before the lock was taken; a concurrent
-    // add or plain Git may have used it since.
-    let inventory = git.list_worktrees(&repository_root)?;
+    // The destination and branch were validated before the lock was taken; a
+    // concurrent add or plain Git may have used them since. Without the branch
+    // rechecks, two adds of one branch both passed, and the loser journaled
+    // intent before Git refused it as an operational `git-failed`.
+    // A `-b` add's branch lookup runs beside the worktree list, so the lock
+    // is held one process launch shorter; the results are read in the same
+    // order as before.
+    let (inventory, new_branch_target) = match &request.mode {
+        WorktreeMode::NewBranch(branch) => std::thread::scope(|scope| {
+            let target = scope.spawn(|| git.local_branch_target(&repository_root, branch));
+            let inventory = git.list_worktrees(&repository_root);
+            let target = target
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (inventory, Some(target))
+        }),
+        WorktreeMode::ExistingBranch(_) | WorktreeMode::Detached => {
+            (git.list_worktrees(&repository_root), None)
+        }
+    };
+    let inventory = inventory?;
+    refuse_checked_out_branch(&inventory, &request.mode)?;
+    let new_branch_target = new_branch_target.transpose()?.flatten();
+    refuse_existing_new_branch(&request.mode, new_branch_target.as_ref())?;
     if inventory
         .iter()
         .any(|worktree| paths_match(&worktree.path, &destination))
@@ -4851,7 +4999,7 @@ fn add_worktree_inner_with_metadata(
             // before the journal, a kill in between left an empty bucket that
             // status reported as unowned forever.
             ensure_real_state_directory(&base_directory, "create repository base directory")?;
-            sync_parent(&base_directory)
+            sync_parent_before_journal(&base_directory, &state_directory)
         })
         .and_then(|()| {
             perform_add(
@@ -4870,6 +5018,7 @@ fn add_worktree_inner_with_metadata(
                 &resolved.commit,
                 &request.revision,
                 &request.mode,
+                auto_setup_merge,
                 &resolved.tree,
                 &compatibility.checkout_config,
                 &compatibility.lfs_objects,
@@ -4970,6 +5119,7 @@ fn perform_add(
     commit: &ObjectId,
     start_point: &OsStr,
     mode: &WorktreeMode,
+    auto_setup_merge: Option<&OsStr>,
     tree: &ObjectId,
     checkout_config: &[(String, Vec<u8>)],
     lfs_objects: &[GitLfsObject],
@@ -4991,7 +5141,13 @@ fn perform_add(
         WorktreeMode::NewBranch(_) => start_point,
         WorktreeMode::ExistingBranch(_) | WorktreeMode::Detached => OsStr::new(commit.as_str()),
     };
-    git.add_worktree_no_checkout(repository, destination, revision, head)?;
+    git.add_worktree_no_checkout_with_tracking(
+        repository,
+        destination,
+        revision,
+        head,
+        auto_setup_merge,
+    )?;
     advance(
         store,
         journal,
@@ -5062,7 +5218,7 @@ fn perform_add(
             .map_err(|source| io("remove empty checkout directory", destination, source))?;
         fs::rename(scratch, destination)
             .map_err(|source| io("activate native COW worktree view", destination, source))?;
-        sync_parent(destination)?;
+        sync_parent_before_journal(destination, store.directory())?;
         advance(
             store,
             journal,
@@ -5818,6 +5974,13 @@ fn validate_resolved_compatibility(
         sparse_directories,
         checkout_config,
     )?;
+    refuse_compatibility_blockers(analysis)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn refuse_compatibility_blockers(
+    analysis: CompatibilityAnalysis,
+) -> Result<CompatibilityAnalysis, WorktreeError> {
     if let Some(blocker) = analysis.report.blockers.first() {
         return Err(WorktreeError::Unsupported(blocker.explanation.clone()));
     }
@@ -6565,7 +6728,31 @@ fn analyze_compatibility_with_git_info(
     sparse_directories: &[String],
     captured_config: Option<ConfigValues>,
 ) -> Result<CompatibilityAnalysis, WorktreeError> {
-    let entries = git.list_tree(repository, &resolved.tree)?;
+    analyze_compatibility_with_tree_entries(
+        git,
+        git_info,
+        git.list_tree(repository, &resolved.tree)?,
+        repository,
+        common_git_dir,
+        resolved,
+        sparse_directories,
+        captured_config,
+    )
+}
+
+/// [`analyze_compatibility_with_git_info`] over `entries`, the recursive
+/// listing of `resolved.tree` the caller already fetched.
+#[allow(clippy::too_many_arguments)]
+fn analyze_compatibility_with_tree_entries(
+    git: &Git,
+    git_info: &riftri_git::GitInfo,
+    entries: Vec<riftri_git::TreeEntry>,
+    repository: &Path,
+    common_git_dir: &Path,
+    resolved: &ResolvedRevision,
+    sparse_directories: &[String],
+    captured_config: Option<ConfigValues>,
+) -> Result<CompatibilityAnalysis, WorktreeError> {
     let paths = entries
         .iter()
         .map(|entry| entry.path.as_path())
@@ -7921,7 +8108,7 @@ fn create_state_layout(state_directory: &Path) -> Result<(), WorktreeError> {
     ] {
         ensure_real_state_directory(&directory, "create Riftri state directory")?;
     }
-    sync_parent(state_directory)?;
+    sync_parent_before_journal(state_directory, state_directory)?;
     Ok(())
 }
 
@@ -14470,6 +14657,21 @@ fn sync_parent(path: &Path) -> Result<(), WorktreeError> {
     path.expect_parent().map(|_| ())
 }
 
+/// Flush the parent of `path` when a journal write in `state_directory` always
+/// follows before anything depends on it. On the state directory's device
+/// this is a barrier that the journal's full flush drains (decision D052).
+#[cfg(unix)]
+fn sync_parent_before_journal(path: &Path, journal_directory: &Path) -> Result<(), WorktreeError> {
+    let parent = path.expect_parent()?;
+    crate::durability::sync_directory_before_journal(parent, journal_directory)
+        .map_err(|source| io("sync parent directory", parent, source))
+}
+
+#[cfg(target_os = "windows")]
+fn sync_parent_before_journal(path: &Path, _journal_directory: &Path) -> Result<(), WorktreeError> {
+    path.expect_parent().map(|_| ())
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 trait PathExt {
     fn expect_parent(&self) -> Result<&Path, WorktreeError>;
@@ -18556,7 +18758,7 @@ mod tests {
         let root = state.join("bases/v1");
         symlink(&outside, &root).expect("symlink immutable-base root");
 
-        let status = storage_accounting(&state).expect("diagnose symlinked base root");
+        let status = assert_accounting_scopes_agree(&state);
         let collection_error = garbage_collect_inner(&state, false, None)
             .expect_err("collection must reject symlinked base root");
 
@@ -20090,6 +20292,116 @@ mod tests {
         }
     }
 
+    /// The list's and prune planning's scopes report exactly what full
+    /// status reports, less the base walks they skip. Returns full status.
+    fn assert_accounting_scopes_agree(state: &Path) -> super::StorageAccountingReport {
+        let full = storage_accounting(state).expect("full status");
+        let unwalked = super::StorageAccountingReport {
+            bases: Vec::new(),
+            total_logical_bytes: 0,
+            total_allocated_bytes: 0,
+            saved_bytes: None,
+            ..full.clone()
+        };
+        let inventory = super::worktree_inventory(state).expect("worktree inventory");
+        assert_eq!(inventory, unwalked, "the inventory differs from status");
+        let counts = super::storage_accounting_scoped(state, super::AccountingScope::Counts)
+            .expect("journal counts");
+        let unmeasured = super::StorageAccountingReport {
+            views: unwalked
+                .views
+                .iter()
+                .cloned()
+                .map(|view| ViewStorageAccounting {
+                    logical_bytes: 0,
+                    allocated_bytes: 0,
+                    private_bytes: None,
+                    ..view
+                })
+                .collect(),
+            ..unwalked
+        };
+        assert_eq!(counts, unmeasured, "the counts differ from status");
+        full
+    }
+
+    /// One live view and two bases retained by removed views: the inventory
+    /// lists the view without walking any base.
+    #[test]
+    fn worktree_inventory_matches_status_without_measuring_bases() {
+        let (_fixture, repository, _state) = stable_root_fixture();
+        let root = repository.parent().unwrap().to_path_buf();
+        let state = root.join("state");
+        for round in 0..3 {
+            fs::write(repository.join("round.txt"), format!("{round}\n")).unwrap();
+            git(&repository, &["add", "."]);
+            git(&repository, &["commit", "--quiet", "-m", "round"]);
+            let destination = root.join(format!("view-{round}"));
+            add_with_state(&repository, &destination, &state).expect("add a view");
+            if round < 2 {
+                super::remove_worktree(RemoveWorktreeRequest {
+                    repository: repository.clone(),
+                    destination,
+                    state_dir: Some(state.clone()),
+                })
+                .expect("remove the view and retain its base");
+            }
+        }
+
+        let full = assert_accounting_scopes_agree(&state);
+        assert_eq!(full.views.len(), 1, "{full:?}");
+        assert!(full.views[0].logical_bytes > 0, "{full:?}");
+        assert_eq!(full.bases.len(), 3, "{full:?}");
+        assert!(full.bases.iter().all(|base| base.logical_bytes > 0));
+        assert!(full.diagnostic_issues.is_empty(), "{full:?}");
+        let inventory = super::worktree_inventory(&state).expect("inventory");
+        assert!(inventory.bases.is_empty(), "{inventory:?}");
+    }
+
+    /// A retained base that cannot be read still fails status, but no longer
+    /// fails the list, which never reads bases.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_retained_base_fails_status_but_not_the_inventory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_fixture, repository, _state) = stable_root_fixture();
+        let root = repository.parent().unwrap().to_path_buf();
+        let state = root.join("state");
+        let retired = root.join("retired");
+        let retained = add_with_state(&repository, &retired, &state)
+            .expect("add a view")
+            .base_path;
+        super::remove_worktree(RemoveWorktreeRequest {
+            repository: repository.clone(),
+            destination: retired,
+            state_dir: Some(state.clone()),
+        })
+        .expect("remove the view and retain its base");
+        fs::write(repository.join("next.txt"), "next\n").unwrap();
+        git(&repository, &["add", "."]);
+        git(&repository, &["commit", "--quiet", "-m", "next"]);
+        add_with_state(&repository, &root.join("live"), &state).expect("add a live view");
+        let before = storage_accounting(&state).expect("status before sealing");
+
+        let nested = retained.join("nested");
+        let mode = fs::metadata(&nested).unwrap().permissions().mode();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o000)).unwrap();
+        let status = storage_accounting(&state);
+        let inventory = super::worktree_inventory(&state);
+        let counts = super::storage_accounting_scoped(&state, super::AccountingScope::Counts);
+        fs::set_permissions(&nested, fs::Permissions::from_mode(mode)).unwrap();
+
+        // A privileged runner can read the sealed directory regardless.
+        if let Err(error) = &status {
+            assert!(error.to_string().contains("nested"), "{error}");
+        }
+        let inventory = inventory.expect("the inventory does not read bases");
+        assert_eq!(inventory.views, before.views);
+        assert_eq!(inventory.diagnostic_issues, before.diagnostic_issues);
+        assert_eq!(counts.expect("counts read no trees").active_views, 1);
+    }
+
     #[test]
     fn status_reports_malformed_journals_without_changing_them() {
         let fixture = tempdir().expect("fixture");
@@ -20110,7 +20422,7 @@ mod tests {
             malformed.insert(path.canonicalize().expect("resolve malformed journal"));
         }
 
-        let report = storage_accounting(&state).expect("status must diagnose malformed journals");
+        let report = assert_accounting_scopes_agree(&state);
         let reported = report
             .diagnostic_issues
             .iter()
@@ -24080,6 +24392,105 @@ mod tests {
         );
     }
 
+    /// Runs an add whose branch conflict appears only after every precheck
+    /// passed, just before the worktree-metadata lock is taken, as a second
+    /// add of the same branch would. Returns the add's error and the state
+    /// directory's add journals.
+    fn add_racing_a_branch_conflict(
+        repository: &Path,
+        mode: WorktreeMode,
+        revision: &str,
+        race: impl FnOnce(&Path) + 'static,
+    ) -> (super::WorktreeError, Vec<PathBuf>) {
+        let root = repository.parent().unwrap().to_path_buf();
+        let state = root.join("state");
+        let _hook = crate::test_hooks::install(
+            crate::test_hooks::FilesystemRacePoint::AddMetadataLockWait,
+            race,
+        );
+        let error = add_worktree_inner(
+            AddWorktreeRequest {
+                repository: repository.to_path_buf(),
+                destination: root.join("view"),
+                revision: OsString::from(revision),
+                mode,
+                state_dir: Some(state.clone()),
+                sparse_directories: Vec::new(),
+            },
+            None,
+            true,
+        )
+        .expect_err("the raced add is refused");
+        let journals = fs::read_dir(state.join("operations"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension() == Some(std::ffi::OsStr::new("json")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(!root.join("view").exists(), "nothing may be created");
+        (error, journals)
+    }
+
+    /// Two adds of one branch both passed the checked-out precheck; the loser
+    /// journaled intent and Git's refusal surfaced as an operational
+    /// `git-failed` with a rolled-back journal left behind.
+    #[test]
+    fn a_branch_checked_out_while_the_add_waits_for_the_lock_is_a_policy_refusal() {
+        let (_fixture, repository, _state) = stable_root_fixture();
+        let other = repository.parent().unwrap().join("other");
+        git(&repository, &["branch", "feature"]);
+        let racer = repository.clone();
+        let (error, journals) = add_racing_a_branch_conflict(
+            &repository,
+            WorktreeMode::ExistingBranch(OsString::from("feature")),
+            "feature",
+            move |_| {
+                git(
+                    &racer,
+                    &["worktree", "add", "--quiet", "../other", "feature"],
+                )
+            },
+        );
+
+        let message = error.to_string();
+        assert!(
+            matches!(error, super::WorktreeError::BranchCheckedOut(_)),
+            "{message}"
+        );
+        assert!(message.contains("already checked out at"), "{message}");
+        assert!(journals.is_empty(), "{journals:?}");
+        let listed = git_output(&repository, &["worktree", "list", "--porcelain"]);
+        assert!(listed.contains("branch refs/heads/feature"), "{listed}");
+        assert_eq!(
+            fs::read_to_string(other.join("nested/tracked.txt")).unwrap(),
+            "tracked\n"
+        );
+    }
+
+    /// The `-b` mirror: a branch created by a concurrent add after the
+    /// precheck surfaced as `git-failed` instead of `branch-already-exists`.
+    #[test]
+    fn a_branch_created_while_the_add_waits_for_the_lock_is_a_policy_refusal() {
+        let (_fixture, repository, _state) = stable_root_fixture();
+        let racer = repository.clone();
+        let (error, journals) = add_racing_a_branch_conflict(
+            &repository,
+            WorktreeMode::NewBranch(OsString::from("task")),
+            "HEAD",
+            move |_| git(&racer, &["branch", "task"]),
+        );
+
+        let message = error.to_string();
+        assert!(
+            matches!(error, super::WorktreeError::BranchAlreadyExists(_)),
+            "{message}"
+        );
+        assert!(journals.is_empty(), "{journals:?}");
+    }
+
     /// A Git child killed while writing the add's temporary index leaves
     /// `<index>.lock` in Riftri's state. Rollback removed the index but not
     /// the lock, and status reported the lock as unexplained forever.
@@ -24575,7 +24986,7 @@ mod tests {
         assert!(message.contains(first.to_str().unwrap()), "{message}");
         assert!(message.contains("riftri gc --apply"), "{message}");
 
-        let accounting = storage_accounting(&state).expect("status");
+        let accounting = assert_accounting_scopes_agree(&state);
         assert_eq!(accounting.bases.len(), 1, "{accounting:?}");
         assert!(accounting.bases[0].damaged, "{accounting:?}");
         assert!(accounting.diagnostic_issues.is_empty(), "{accounting:?}");
@@ -24785,8 +25196,14 @@ mod tests {
         };
 
         let labels = crate::WorktreeMetadata::parse_entries(["agent=codex"]).unwrap();
-        super::add_worktree_inner_with_metadata(request("first", "first"), labels, None, true)
-            .expect("add");
+        super::add_worktree_inner_with_metadata(
+            request("first", "first"),
+            labels,
+            None,
+            None,
+            true,
+        )
+        .expect("add");
         move_worktree_inner(
             MoveWorktreeRequest {
                 repository: repository.clone(),
@@ -25819,11 +26236,12 @@ mod tests {
     }
 
     /// Each journal write orders its content before its rename with a barrier
-    /// and makes both durable with one full flush of its directory, so on
-    /// macOS a warm add makes 7 barriers and 11 full flushes (7 journal
-    /// directories, plus the state directory, the base bucket, and the
-    /// destination parent), and a removal 4 and 7. Every other flush is
-    /// unchanged and stays full (decision D046).
+    /// and makes both durable with one full flush of its directory (decision
+    /// D046). A directory flush that a journal write always follows on the same
+    /// device is a barrier too (decision D052): the state layout, the journal
+    /// directory, the base bucket, and the destination parent. So on macOS a
+    /// warm add makes 11 barriers and 7 full flushes, one per journal write,
+    /// and a removal 5 and 6. Every other flush is unchanged and stays full.
     #[cfg(target_os = "macos")]
     #[test]
     fn journal_writes_order_their_content_with_a_barrier_and_one_full_flush() {
@@ -25875,22 +26293,15 @@ mod tests {
         take_flushes();
         add(&destination, "feature/flushes");
         let warm_add = take_flushes();
-        assert_eq!(counts(warm_add.clone()), (7, 11), "{warm_add:?}");
-        // Every barrier is answered by a full flush of the journal directory
-        // before anything else happens.
-        for (index, flush) in warm_add.iter().enumerate() {
-            if *flush == Flush::Barrier {
-                assert_eq!(warm_add.get(index + 1), Some(&Flush::Full), "{warm_add:?}");
-            }
-        }
+        assert_eq!(counts(warm_add.clone()), (11, 7), "{warm_add:?}");
+        // Every barrier is drained by a later full flush before the command
+        // returns: the last flush is full.
+        let drained = |flushes: &[Flush]| flushes.last() == Some(&Flush::Full);
+        assert!(drained(&warm_add), "{warm_add:?}");
         remove(&destination);
         let removal = take_flushes();
-        assert_eq!(counts(removal.clone()), (4, 7), "{removal:?}");
-        for (index, flush) in removal.iter().enumerate() {
-            if *flush == Flush::Barrier {
-                assert_eq!(removal.get(index + 1), Some(&Flush::Full), "{removal:?}");
-            }
-        }
+        assert_eq!(counts(removal.clone()), (5, 6), "{removal:?}");
+        assert!(drained(&removal), "{removal:?}");
         assert!(!destination.exists());
     }
 

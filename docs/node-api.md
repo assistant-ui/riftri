@@ -95,7 +95,7 @@ try {
   } else if (error.isBusy) {
     // A live process holds the lock; waiting and retrying is correct.
   } else if (error.isStorageFull) {
-    // Free space on the affected volume before running recovery.nextCommand.
+    // Free space on the affected volume, then run error.receipt.nextCommand if present.
   } else if (error.needsRepair) {
     await riftri.repair();
   }
@@ -189,12 +189,13 @@ rather than parsing their output.
 | `EXIT_SUCCESS` | `0` | Success |
 | `EXIT_OPERATIONAL` | `1` | Git, storage, journal, or I/O failure |
 | `EXIT_USAGE` | `2` | Malformed request; never retry unchanged |
-| `EXIT_POLICY` | `3` | Riftri declined; nothing changed |
+| `EXIT_POLICY` | `3` | Riftri declined; nothing changed. A failed post-checkout hook can also exit 3; see above |
 
 These are exported so a runner can branch on `error.exitCode` directly.
 
 ## Availability
 
+The `riftri` npm package requires Node.js 18.18 or newer.
 `npm install riftri` works on macOS, Linux, and Windows (x64 and ARM64). The
 package pulls the matching native binary as an optional dependency, so the
 client and the CLI arrive together.

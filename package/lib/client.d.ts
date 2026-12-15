@@ -95,17 +95,23 @@ export interface ManagedWorktree {
   path: string;
   path_native_hex: string;
   repository: string;
+  repository_native_hex: string;
   head: string;
   branch: string | null;
+  /** Raw bytes of `branch`, or null for a detached worktree. */
+  branch_hex: string | null;
   detached: boolean;
   backend: string;
   base_path: string;
+  base_path_native_hex: string;
   /** Filesystem-accounted bytes this worktree actually occupies. */
   allocated_bytes: number;
   /** Bytes the same content would occupy without sharing. */
   logical_bytes: number;
   locked_reason: string | null;
+  locked_reason_hex: string | null;
   prunable_reason: string | null;
+  prunable_reason_hex: string | null;
   /** Labels recorded with `--meta` when the worktree was added; empty when none. */
   metadata: Record<string, string>;
   /** When its add started (RFC 3339, UTC), or null when unknown. */
