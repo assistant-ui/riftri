@@ -7,7 +7,7 @@
 // Start here. The other examples add one idea each on top of this shape.
 
 import path from "node:path";
-import { riftri, run } from "../lib/riftri.mjs";
+import { recover, riftri, run } from "../lib/riftri.mjs";
 
 const repository = path.resolve(process.argv[2] ?? ".");
 const tasks = process.argv.slice(3);
@@ -16,11 +16,9 @@ const taskNames = tasks.length ? tasks : ["alpha", "beta"];
 async function main() {
   // 1. Recover first. Your runner can die mid-operation, and repair resumes or
   //    rolls back whatever was interrupted. It is safe to run every startup.
-  const recovery = await riftri(["repair"], { cwd: repository });
-  if (recovery?.errors?.length) {
-    console.error("repair needs attention:", recovery.errors);
-    process.exit(1);
-  }
+  //    When an operation needs a human, repair exits non-zero, and recover()
+  //    rejects with each entry of the report's `errors` list in its message.
+  const recovery = await recover(repository);
   console.log(`repair: scanned ${recovery?.scanned ?? 0} operation(s)`);
 
   for (const task of taskNames) {
