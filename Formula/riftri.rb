@@ -2,28 +2,28 @@
 class Riftri < Formula
   desc "Lightweight Git workspaces for parallel development"
   homepage "https://riftri.dev"
-  version "0.7.1"
+  version "0.7.2"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/assistant-ui/riftri/releases/download/v0.7.1/riftri-darwin-arm64-v0.7.1.tar.gz"
-      sha256 "8d47795d48eda6189e16bd5ea157764468e35d00e3f3f559d2e071e8c9289814"
+      url "https://github.com/assistant-ui/riftri/releases/download/v0.7.2/riftri-darwin-arm64-v0.7.2.tar.gz"
+      sha256 "5fa0d2d88e553d0cd0310a8e15287ac5aa5ddf932842c8a0f5fadefde51b7e62"
     end
     on_intel do
-      url "https://github.com/assistant-ui/riftri/releases/download/v0.7.1/riftri-darwin-x64-v0.7.1.tar.gz"
-      sha256 "3f02951b6f14ffa77054249b3e21153642ab01b3b61179eade02e53d5bcb19cf"
+      url "https://github.com/assistant-ui/riftri/releases/download/v0.7.2/riftri-darwin-x64-v0.7.2.tar.gz"
+      sha256 "8608d7d17808afc18a9bc6eb6ccb3caf8fa5502b01e7b73efd8b8cef6ce75f6f"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/assistant-ui/riftri/releases/download/v0.7.1/riftri-linux-arm64-gnu-v0.7.1.tar.gz"
-      sha256 "3e87aa033aeb0f6295fdc6a5eecc05a6e55191d42a81f4d8b72d38eaff3a8509"
+      url "https://github.com/assistant-ui/riftri/releases/download/v0.7.2/riftri-linux-arm64-gnu-v0.7.2.tar.gz"
+      sha256 "278f7f372db607230a3af6e7fbdeb7eb855e0f048d095109f7ff138172edc489"
     end
     on_intel do
-      url "https://github.com/assistant-ui/riftri/releases/download/v0.7.1/riftri-linux-x64-gnu-v0.7.1.tar.gz"
-      sha256 "10d17f7ae17115f5d7337372744b1a813e6597ae3bc07ab742e9f27a3c899880"
+      url "https://github.com/assistant-ui/riftri/releases/download/v0.7.2/riftri-linux-x64-gnu-v0.7.2.tar.gz"
+      sha256 "8e17180f3b866758609e8bd44f2b7eaf031f8f6e5736d1910583acb90e392937"
     end
   end
 
