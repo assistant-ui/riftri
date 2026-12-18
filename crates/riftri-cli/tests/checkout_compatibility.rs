@@ -6,6 +6,9 @@ use std::process::{Command, Output};
 use sha2::{Digest, Sha256};
 use tempfile::{TempDir, tempdir};
 
+#[path = "support/cow_backend.rs"]
+mod cow_backend;
+
 struct RepositoryFixture {
     _directory: TempDir,
     repository: PathBuf,
@@ -232,14 +235,15 @@ fn riftri(path: &Path, arguments: &[&str]) -> Output {
 
 #[cfg(unix)]
 fn native_cow_supported(fixture: &RepositoryFixture) -> bool {
-    riftri_storage::probe_backends(fixture._directory.path())
+    let supported = riftri_storage::probe_backends(fixture._directory.path())
         .iter()
         .any(|backend| {
             matches!(
                 backend.kind,
                 riftri_storage::BackendKind::ApfsClone | riftri_storage::BackendKind::Reflink
             ) && backend.status == riftri_storage::CapabilityStatus::Supported
-        })
+        });
+    cow_backend::native_backend_or_skip(supported)
 }
 
 #[cfg(unix)]
