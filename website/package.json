@@ -18,19 +18,19 @@
   "devDependencies": {
     "@farm.js/cli": "0.2.1",
     "@farm.js/core": "0.2.8",
-    "@farming-labs/docs": "0.2.164",
-    "@farming-labs/farmjs": "0.2.164",
-    "@farming-labs/theme": "0.2.164",
+    "@farming-labs/docs": "0.2.167",
+    "@farming-labs/farmjs": "0.2.167",
+    "@farming-labs/theme": "0.2.167",
     "@fontsource-variable/geist": "5.3.1",
     "@fontsource-variable/geist-mono": "5.3.1",
-    "@playwright/test": "1.66.0",
-    "@types/react": "19.3.3",
+    "@playwright/test": "1.66.1",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "lucide-react": "1.91.0",
+    "lucide-react": "1.94.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "sharp": "0.35.6",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   },
   "engines": {
     "node": ">=22.13.0"
