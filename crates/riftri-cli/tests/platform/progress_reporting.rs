@@ -15,12 +15,13 @@ use crate::real_git;
 use crate::support::{self, writable_tempdir as tempdir};
 
 fn native_cow_supported(path: &Path) -> bool {
-    riftri_storage::probe_backends(path).iter().any(|backend| {
+    let supported = riftri_storage::probe_backends(path).iter().any(|backend| {
         matches!(
             backend.kind,
             riftri_storage::BackendKind::ApfsClone | riftri_storage::BackendKind::Reflink
         ) && backend.status == riftri_storage::CapabilityStatus::Supported
-    })
+    });
+    crate::cow_backend::native_backend_or_skip(supported)
 }
 
 fn git(path: &Path, arguments: &[&str]) -> Output {
