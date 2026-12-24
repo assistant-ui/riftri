@@ -174,6 +174,25 @@ test('failed, missing and duplicate attempts suppress all aggregate distribution
   assert.ok(result.samples[1].issues.includes('missing trace'));
 });
 
+test('matches the receipt in Git start order when session events interleave', () => {
+  const [resetStart, ...resetRest] = command('reset', 'reset', 0.8, 5864);
+  const [statusStart, ...statusRest] = command('status', 'status', 0.04, 0);
+  const text = jsonl([event('status', 'version'), event('reset', 'version'),
+    resetStart, statusStart, ...statusRest, ...resetRest]);
+  const r = report();
+  const result = profileStartup(r, () => text);
+  assert.equal(result.complete, true, result.samples[0].issues.join('\n'));
+
+  const incomplete = profileStartup(r, () => text + jsonl([event('other', 'version')]));
+  assert.ok(incomplete.samples[0].issues.includes('incomplete Git session: other'));
+  assert.equal(incomplete.complete, false);
+
+  r.samples[0].gitCommands.reverse();
+  const reversed = profileStartup(r, () => text);
+  assert.equal(reversed.complete, false);
+  assert.ok(reversed.samples[0].issues.some(i => i.includes('receipt command inventory')));
+});
+
 test('a trace cut between commands or taken from another attempt cannot look complete', () => {
   const cut = profileStartup(report(), () => jsonl(command('reset', 'reset', 0.8, 5864)));
   assert.equal(cut.complete, false);
@@ -182,6 +201,9 @@ test('a trace cut between commands or taken from another attempt cannot look com
   const changed = trace();
   changed.find(e => e.event === 'exit').t_abs = 0.7;
   assert.equal(profileStartup(report(), () => jsonl(changed)).complete, false);
+  const failed = trace();
+  failed.find(e => e.event === 'exit').code = 1;
+  assert.equal(profileStartup(report(), () => jsonl(failed)).complete, false);
   const r = report();
   delete r.samples[0].gitCommands;
   assert.equal(profile(r).complete, false);

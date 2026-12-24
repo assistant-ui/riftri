@@ -79,6 +79,11 @@ test('failure to save completion is recorded as an incomplete run', integration,
   fs.rmSync(root, {recursive: true}); // All real views and bases were removed.
 });
 
+function assertCompleteProfile(profile) {
+  assert.equal(profile.complete, true, [...profile.issues,
+    ...profile.samples.flatMap(s => s.issues.map(issue => `${s.key}: ${issue}`))].join('\n'));
+}
+
 test('supervised startup still verifies real APFS creation, isolation and full cleanup', integration, async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'riftri-supervision-smoke-'));
   const output = path.join(root, 'result');
@@ -97,7 +102,7 @@ test('supervised startup still verifies real APFS creation, isolation and full c
   assert.deepEqual(report.final.bases, []);
   assert.deepEqual(report.final.diagnostic_issues, []);
   const profile = readStartupProfile(path.join(output, 'results.json'));
-  assert.equal(profile.complete, true);
+  assertCompleteProfile(profile);
   assert.equal(profile.samples.length, 9);
   assert.deepEqual(profile.groups.map(g => [g.label, g.reused, g.samples]), [
     ['baseline', false, 1], ['baseline', true, 4], ['advice', true, 4],
@@ -113,7 +118,7 @@ test('supervised startup still verifies real APFS creation, isolation and full c
   assert.equal(archivedReport.tree, report.tree);
   assert.equal(archivedReport.samples.length, 3);
   assert.ok(archivedReport.samples.every(s => s.success));
-  assert.equal(readStartupProfile(path.join(archivedOutput, 'results.json')).complete, true);
+  assertCompleteProfile(readStartupProfile(path.join(archivedOutput, 'results.json')));
   fs.rmSync(root, {recursive: true}); // Only this successful, fully removed fixture.
 });
 
