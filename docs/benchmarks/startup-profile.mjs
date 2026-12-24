@@ -28,10 +28,11 @@ const counter = value => {
   return number;
 };
 
-export function profileTrace(text) {
+function parseTrace(text) {
   assert.equal(typeof text, 'string');
   assert.ok(text === '' || text.endsWith('\n'), 'Trace2 must end with a newline; possible truncation');
   const sessions = new Map();
+  const startedCommands = [];
   const issues = [];
   for (const line of text.split('\n').filter(line => line.trim())) {
     const e = JSON.parse(line);
@@ -43,6 +44,7 @@ export function profileTrace(text) {
       assert.equal(c.argv, null, `duplicate start: ${e.sid}`);
       assert.ok(Array.isArray(e.argv) && e.argv.length > 0 && e.argv.every(a => typeof a === 'string'), 'invalid argv');
       c.argv = e.argv;
+      startedCommands.push(c);
     } else if (e.event === 'cmd_name') {
       assert.ok(typeof e.name === 'string' && e.name, 'invalid command name');
       // Aliases may emit more than one name; retain the final resolved name.
@@ -89,7 +91,7 @@ export function profileTrace(text) {
       if (child.milliseconds === null || child.code !== 0) issues.push(`unfinished or failed LFS filter: ${c.sid}/${child.id}`);
     }
   }
-  const metrics = {gitStarts: commands.filter(c => c.argv).length}, unavailable = {};
+  const metrics = {gitStarts: startedCommands.length}, unavailable = {};
   function unique(metric, values) {
     metrics[metric] = values.length === 1 ? values[0] : null;
     if (metrics[metric] === null) unavailable[metric] = `expected one observation, found ${values.length}`;
@@ -110,7 +112,11 @@ export function profileTrace(text) {
       ? [filters[0].milliseconds] : []);
     if (matches.length !== 1 || !c) unavailable[`${name}Ms`] = `expected one successful top-level ${name}, found ${matches.length} commands`;
   }
-  return {complete: issues.length === 0, issues, commands, metrics, unavailable};
+  return {profile: {complete: issues.length === 0, issues, commands, metrics, unavailable}, startedCommands};
+}
+
+export function profileTrace(text) {
+  return parseTrace(text).profile;
 }
 
 // Strictly the supervised startup runner's receipts, not arbitrary Trace2
@@ -156,14 +162,16 @@ export function profileStartup(report, readTrace) {
     try {
       const text = readTrace(s);
       traceSha256 = hash(text);
-      trace = profileTrace(text);
+      const parsed = parseTrace(text);
+      trace = parsed.profile;
       problems.push(...trace.issues);
       if (s.success === true) {
         // A file cut exactly between commands still has a newline and only
         // complete sessions. Match the runner's separately recorded inventory
         // before treating that prefix (or another attempt's trace) as complete.
         assert.ok(Array.isArray(s.gitCommands), 'missing receipt command inventory');
-        assert.deepEqual(trace.commands.map(c => ({argv: c.argv, milliseconds: c.milliseconds, code: c.code})),
+        // The runner records start order. Earlier version events may interleave.
+        assert.deepEqual(parsed.startedCommands.map(c => ({argv: c.argv, milliseconds: c.milliseconds, code: c.code})),
           s.gitCommands.map(c => ({argv: c.argv, milliseconds: c.seconds * 1000, code: c.code})),
           'trace differs from receipt command inventory');
       }
