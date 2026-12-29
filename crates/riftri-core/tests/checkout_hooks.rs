@@ -15,16 +15,28 @@ fn git(repository: &Path, args: &[&str]) {
 }
 
 /// Ordinary CI runners need not provide a native copy-on-write filesystem, and
-/// these tests assert a worktree is created rather than refused.
+/// these tests assert a worktree is created rather than refused. A lane that
+/// promises a reflink or ReFS volume fails instead of skipping.
 fn native_cow_available(probe: &Path) -> bool {
-    riftri_storage::probe_backends(probe).iter().any(|backend| {
+    let supported = riftri_storage::probe_backends(probe).iter().any(|backend| {
         matches!(
             backend.kind,
             riftri_storage::BackendKind::ApfsClone
                 | riftri_storage::BackendKind::Reflink
                 | riftri_storage::BackendKind::RefsBlockClone
         ) && backend.status == riftri_storage::CapabilityStatus::Supported
-    })
+    });
+    if !supported {
+        for required in ["RIFTRI_REQUIRE_REFLINK", "RIFTRI_REQUIRE_REFS"] {
+            assert_ne!(
+                std::env::var_os(required).as_deref(),
+                Some(std::ffi::OsStr::new("1")),
+                "{required}=1 but no copy-on-write backend for this volume",
+            );
+        }
+        eprintln!("skipping: no copy-on-write backend for this volume");
+    }
+    supported
 }
 
 /// Riftri clones a base instead of checking out, so Git never fires

@@ -1,5 +1,7 @@
 use std::process::Command;
 
+#[path = "support/cow_backend.rs"]
+mod cow_backend;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[path = "support/real_git.rs"]
 mod real_git;
@@ -608,14 +610,15 @@ fn assert_pending_recovery_receipt(receipt: &serde_json::Value, state: &std::pat
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn native_cow_supported(probe_path: &std::path::Path) -> bool {
-    riftri_storage::probe_backends(probe_path)
+    let supported = riftri_storage::probe_backends(probe_path)
         .iter()
         .any(|backend| {
             matches!(
                 backend.kind,
                 riftri_storage::BackendKind::ApfsClone | riftri_storage::BackendKind::Reflink
             ) && backend.status == riftri_storage::CapabilityStatus::Supported
-        })
+        });
+    cow_backend::native_backend_or_skip(supported)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

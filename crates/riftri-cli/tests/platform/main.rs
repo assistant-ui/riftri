@@ -1,3 +1,5 @@
+#[path = "../support/cow_backend.rs"]
+mod cow_backend;
 #[cfg(unix)]
 #[path = "../support/real_git.rs"]
 mod real_git;
