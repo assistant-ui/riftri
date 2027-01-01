@@ -16,8 +16,8 @@
     "generate": "farm generate"
   },
   "devDependencies": {
-    "@farm.js/cli": "0.2.1",
-    "@farm.js/core": "0.2.8",
+    "@farm.js/cli": "0.2.20",
+    "@farm.js/core": "0.2.20",
     "@farming-labs/docs": "0.2.168",
     "@farming-labs/farmjs": "0.2.168",
     "@farming-labs/theme": "0.2.168",
